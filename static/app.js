@@ -9791,7 +9791,7 @@ async function openIngressStock() {
   document.getElementById('stk-ing-qty').value='0';
   document.getElementById('stk-ing-new-qty').value='';
   document.getElementById('stk-ing-total-qty').value='0';
-  document.getElementById('stk-ing-cost').value='';
+  document.getElementById('stk-ing-cost').value=''; stkCostoIniciar(null);                       // rev181
   document.getElementById('stk-ing-unit').value='Pieza';
   document.getElementById('stk-search').value='';
   document.getElementById('stk-search-results').style.display='none';
@@ -9838,7 +9838,7 @@ function selectStockItem(id) {
   document.getElementById('stk-ing-qty').value         = r.quantity||0;
   document.getElementById('stk-ing-new-qty').value     = '';
   document.getElementById('stk-ing-total-qty').value   = r.quantity||0;
-  document.getElementById('stk-ing-cost').value        = r.last_cost||0;
+  stkCostoIniciar(r.last_cost||0);                                                                  // rev181: se muestra en MXN
   document.getElementById('stk-ing-unit').value        = r.unit||'Pieza';
   document.getElementById('stk-ing-sec').value         = r.section||'';
   document.getElementById('stk-ing-box').value         = r.box||'';
@@ -9860,6 +9860,8 @@ function stkUpdateTotal() {
 }
 
 async function saveStockIngress() {
+  if(document.getElementById('stk-ing-moneda').value==='MXN' && parseFloat(document.getElementById('stk-ing-cost').value)>0 && !(parseFloat(document.getElementById('stk-ing-tc').value)>0)){
+    toast('Captura el tipo de cambio para convertir el costo de MXN a USD (o elige USD)','er'); return; }
   const pnum = document.getElementById('stk-ing-pnum').value.trim().toUpperCase();
   const mfr  = document.getElementById('stk-ing-mfr').value.trim().toUpperCase();
   if(!pnum||!mfr){toast('Fabricante y No. Parte son requeridos','er');return;}
@@ -9871,7 +9873,8 @@ async function saveStockIngress() {
     description:  document.getElementById('stk-ing-desc').value.trim(),
     label_code:   document.getElementById('stk-ing-label').value.trim().toUpperCase(),
     new_quantity: newQty,
-    last_cost:    parseFloat(document.getElementById('stk-ing-cost').value)||0,
+    last_cost:    stkCostoUSD(),                                                                      // rev181: se guarda en USD
+    costo_captura: stkCostoCaptura(),
     unit:         document.getElementById('stk-ing-unit').value,
     section:      document.getElementById('stk-ing-sec').value.trim(),
     box:          document.getElementById('stk-ing-box').value.trim(),
@@ -22193,4 +22196,51 @@ function kpiPdf(alcance){
   const anio = document.getElementById('kpi-anio')?.value || new Date().getFullYear();
   const tid = alcance==='todos' ? (document.getElementById('kpi-filtro')?.value||'') : '';
   window.open(`/api/kpis/pdf?anio=${encodeURIComponent(anio)}&alcance=${alcance}${tid&&tid!=='__global__'?'&tid='+encodeURIComponent(tid):''}`, '_blank');
+}
+
+// ── rev181: último costo en MXN por omisión (con su conversión a USD); USD como opción ──
+let _stkCosto = {usd: null, tc: null, tocado: false};
+async function stkCostoIniciar(usd){
+  _stkCosto = {usd: (usd!=null && usd!=='') ? Number(usd) : null, tc: null, tocado: false};
+  document.getElementById('stk-ing-moneda').value = 'MXN';
+  const tcEl = document.getElementById('stk-ing-tc');
+  if(!tcEl.value){
+    try{ const d = await fetch('/api/fx/lookup?date='+new Date().toISOString().slice(0,10)).then(r=>r.json());
+      if(d.rate){ tcEl.value = Number(d.rate).toFixed(4); tcEl.title = `Tipo de cambio del ${d.date} (editable)`; } }catch(e){}
+  }
+  _stkCosto.tc = parseFloat(tcEl.value) || null;
+  const c = document.getElementById('stk-ing-cost');
+  c.value = (_stkCosto.usd!=null && _stkCosto.usd>0 && _stkCosto.tc) ? (_stkCosto.usd * _stkCosto.tc).toFixed(2) : (_stkCosto.usd>0 ? _stkCosto.usd : '');
+  if(_stkCosto.usd>0 && !_stkCosto.tc) document.getElementById('stk-ing-moneda').value = 'USD';
+  c.oninput = ()=>{ _stkCosto.tocado = true; stkCostoConv(); };
+  stkCostoMoneda(true);
+}
+function stkCostoMoneda(inicial){
+  const mon = document.getElementById('stk-ing-moneda').value, c = document.getElementById('stk-ing-cost'), tc = parseFloat(document.getElementById('stk-ing-tc').value)||0;
+  if(!inicial && !_stkCosto.tocado && _stkCosto.usd>0 && tc>0){   // sin cambios: desde el USD original exacto
+    c.value = mon==='USD' ? _stkCosto.usd : (_stkCosto.usd*tc).toFixed(2);
+  } else if(!inicial && c.value!=='' && tc>0){        // convertir lo ya capturado a la otra moneda
+    const v = parseFloat(c.value)||0; c.value = mon==='USD' ? (v/tc).toFixed(4) : (v*tc).toFixed(2);
+  }
+  document.getElementById('stk-ing-tc-box').style.display = '';
+  stkCostoConv();
+}
+function stkCostoConv(){
+  const mon = document.getElementById('stk-ing-moneda').value, v = parseFloat(document.getElementById('stk-ing-cost').value)||0, tc = parseFloat(document.getElementById('stk-ing-tc').value)||0;
+  const out = document.getElementById('stk-ing-conv');
+  if(!v){ out.textContent = ''; return; }
+  if(!tc){ out.innerHTML = '<span style="color:var(--red)">sin tipo de cambio</span>'; return; }
+  out.textContent = mon==='MXN' ? `≈ US$${stkCostoUSD().toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:4})} USD` : `≈ $${(v*tc).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})} MXN`;
+}
+function stkCostoUSD(){
+  const mon = document.getElementById('stk-ing-moneda').value, v = parseFloat(document.getElementById('stk-ing-cost').value)||0, tc = parseFloat(document.getElementById('stk-ing-tc').value)||0;
+  if(!v) return 0;
+  if(mon==='USD') return Math.round(v*10000)/10000;
+  // si no se tocó el costo ni el TC, se conserva el USD original exacto (sin redondeos de ida y vuelta)
+  if(!_stkCosto.tocado && _stkCosto.usd>0 && tc===_stkCosto.tc) return _stkCosto.usd;
+  return tc>0 ? Math.round(v/tc*10000)/10000 : 0;
+}
+function stkCostoCaptura(){
+  const mon = document.getElementById('stk-ing-moneda').value, v = parseFloat(document.getElementById('stk-ing-cost').value)||0;
+  return v ? {moneda: mon, valor: v, tipo_cambio: parseFloat(document.getElementById('stk-ing-tc').value)||null} : null;
 }

@@ -13262,6 +13262,8 @@ def api_create_stock():
                 prev_qty           = int(existing.get("quantity", 0))
                 existing["quantity"]   = prev_qty + new_qty
                 existing["last_cost"]  = new_cost if new_cost > 0 else existing["last_cost"]
+                if new_cost > 0 and isinstance(data.get("costo_captura"), dict):         # rev181: cómo se capturó (MXN / USD y TC)
+                    existing["costo_captura"] = {k: data["costo_captura"].get(k) for k in ("moneda", "valor", "tipo_cambio")}
                 existing["updated_at"] = datetime.datetime.now().isoformat()
                 if section: existing["section"] = section
                 if box:     existing["box"]     = box
@@ -13297,6 +13299,7 @@ def api_create_stock():
                     "manufacturer": mfr, "part_number": pnum,
                     "description":  description,
                     "last_cost":    new_cost,
+                    "costo_captura": ({k: data["costo_captura"].get(k) for k in ("moneda", "valor", "tipo_cambio")} if isinstance(data.get("costo_captura"), dict) else None),
                     "quantity":     new_qty,
                     "unit":         unit,
                     "section":      section,
