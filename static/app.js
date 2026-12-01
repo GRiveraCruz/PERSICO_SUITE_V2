@@ -9667,6 +9667,7 @@ async function reqBuscarStock(){
         <div>
           <div style="font-family:'DM Mono',monospace;font-size:12px;color:var(--gold)">${esc(res.part_number)}</div>
           <div style="font-size:10px;color:var(--muted)">Requerido: ${res.quantity_requerida} · En Stock: ${res.quantity_en_stock}${conCsg?` · <span style="color:var(--amber)">En Consignación: ${res.quantity_en_consignacion}</span>`:''}</div>
+          ${(res.ubicaciones||[]).length?`<div style="font-size:10px;color:var(--text)">📍 ${res.ubicaciones.map(u=>`${esc(u.ubicacion)} <span style="color:var(--muted)">(${u.cantidad}${u.fabricante?' · '+esc(u.fabricante):''})</span>`).join(' · ')}</div>`:''}
           ${(res.por_etiqueta||[]).length||(res.por_etiqueta_consignacion||[]).length?`<div style="font-size:10px;color:var(--blue,#2563eb)">🏷 Encontrado por etiqueta: ${esc([...(res.por_etiqueta||[]),...(res.por_etiqueta_consignacion||[]).map(x=>x+' (consig.)')].join(', '))}</div>`:''}
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
@@ -9675,6 +9676,8 @@ async function reqBuscarStock(){
         </div>
       </div>`).join('');
     reqRenderReasignar(r.resultados);
+    _reqStockUltimo = r.resultados;                                                       // rev182: para imprimir
+    if(r.resultados.some(x=>x.quantity_en_stock>0 && x.quantity_requerida>0)) box.insertAdjacentHTML('afterbegin', `<div style="display:flex;justify-content:flex-end;margin-bottom:6px"><button class="btn-reload" onclick="reqImprimirExistencias()" style="font-size:11px">🖨 Imprimir lista de existencias (PDF)</button></div>`);
     // También reflejar el resultado directo en la columna "En Stock" de la tabla
     r.resultados.forEach(res=>{
       const cell = document.getElementById('req-stock-'+res.part_number);
@@ -9702,7 +9705,7 @@ function reqRenderReasignar(resultados){
       <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
         <input type="checkbox" class="req-ra-chk" data-id="${esc(it.id)}" checked>
         <span style="flex:1;font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}</span>
-        <span style="color:var(--muted)">pendiente ${res.quantity_requerida} · Stock ${res.quantity_en_stock}</span>
+        <span style="color:var(--muted)">pendiente ${res.quantity_requerida} · Stock ${res.quantity_en_stock}${(res.ubicaciones||[]).length?' · 📍 '+esc(res.ubicaciones.map(u=>u.ubicacion).join(' / ')):''}</span>
         <input type="number" class="req-ra-qty" data-id="${esc(it.id)}" min="1" max="${max}" value="${max}" style="width:70px;padding:3px 6px;font-size:11px">
       </label>`;}).join('')}
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
@@ -22243,4 +22246,34 @@ function stkCostoUSD(){
 function stkCostoCaptura(){
   const mon = document.getElementById('stk-ing-moneda').value, v = parseFloat(document.getElementById('stk-ing-cost').value)||0;
   return v ? {moneda: mon, valor: v, tipo_cambio: parseFloat(document.getElementById('stk-ing-tc').value)||null} : null;
+}
+
+// ── rev182: lista de materiales en existencia (para surtir) → PDF ──
+let _reqStockUltimo = [];
+function reqImprimirExistencias(){
+  const filas = (_reqStockUltimo||[]).map((res,i)=>({res, it:reqItems[i]})).filter(x=>x.it && x.res.quantity_en_stock>0 && x.res.quantity_requerida>0);   // con existencia y aún pendientes
+  if(!filas.length){ toast('No hay materiales con existencia en Stock','er'); return; }
+  const e = s => String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const tipo = (typeof PURCH_N!=='undefined' && PURCH_N[reqCurrentTipo]) || reqCurrentTipo;
+  const col = st => st==='Existencia total' ? '#15803d' : '#b45309';
+  const cuerpo = filas.map(({res,it},n)=>{
+    const ubs = res.ubicaciones||[];
+    return `<tr><td class="c">${n+1}</td><td class="mono">${e(it.part_number)}</td><td>${e(it.brand||'')}</td><td>${e(it.description||'')}</td>
+      <td class="r">${res.quantity_requerida}</td><td class="r"><b>${res.quantity_en_stock}</b></td>
+      <td>${ubs.length ? ubs.map(u=>`<div><b>${e(u.ubicacion)}</b> — ${u.cantidad} ${e(u.unidad||'')}${u.fabricante&&u.fabricante.toUpperCase()!==String(it.brand||'').toUpperCase()?` <span class="g">(${e(u.fabricante)} ${e(u.part_number)})</span>`:''}${u.etiqueta?` <span class="g">🏷 ${e(u.etiqueta)}</span>`:''}</div>`).join('') : '—'}</td>
+      <td style="color:${col(res.estatus)};font-weight:700">${e(res.estatus)}</td><td class="chk">☐</td></tr>`; }).join('');
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Existencias ${e(reqCurrentJob)} ${e(tipo)}</title><style>
+    @page{size:letter landscape;margin:10mm} body{font-family:Arial,sans-serif;font-size:11px;color:#222;margin:14px}
+    header{display:flex;align-items:center;gap:12px;border-bottom:3px solid #c8102e;padding-bottom:6px;margin-bottom:8px} header img{height:28px} h1{font-size:17px;margin:0}
+    .sub{color:#666;font-size:10.5px} table{width:100%;border-collapse:collapse;margin-top:8px} th{background:#1f3864;color:#fff;padding:6px 7px;text-align:left;font-size:9.5px;text-transform:uppercase}
+    td{padding:6px 7px;border-bottom:1px solid #e3e3e3;vertical-align:top} tr:nth-child(even) td{background:#f7f7f7} .r{text-align:right}.c{text-align:center;color:#888}.mono{font-family:monospace;color:#9a6b00;font-weight:700}
+    .g{color:#888;font-size:10px} .chk{font-size:15px;text-align:center} .firmas{display:flex;gap:40px;margin-top:34px} .firmas div{flex:1;border-top:1px solid #999;padding-top:4px;text-align:center;color:#666;font-size:10px}
+    .noprint{margin-bottom:8px} @media print{.noprint{display:none}}</style></head><body>
+    <div class="noprint"><button onclick="window.print()" style="padding:7px 14px;background:#c8102e;color:#fff;border:none;border-radius:6px;cursor:pointer">🖨 Imprimir / Guardar como PDF</button></div>
+    <header><img src="/static/persico_logo.webp" onerror="this.style.display='none'"><div><h1>Materiales en existencia — Job ${e(reqCurrentJob)}</h1>
+      <div class="sub">Requisición ${e(tipo)} · ${filas.length} material(es) con existencia en Stock · ${new Date().toLocaleString('es-MX')} · ${e((USER_PERMS&&USER_PERMS.user)||'')}</div></div></header>
+    <table><tr><th>#</th><th>No. parte</th><th>Marca</th><th>Descripción</th><th class="r">Pendiente</th><th class="r">En Stock</th><th>Ubicación (sección · caja — cantidad)</th><th>Estatus</th><th>Surtido</th></tr>${cuerpo}</table>
+    <div class="firmas"><div>Surtió (almacén)</div><div>Recibió</div><div>Fecha</div></div></body></html>`;
+  const w = window.open('', '_blank'); if(!w){ toast('Permite las ventanas emergentes para imprimir','er'); return; }
+  w.document.open(); w.document.write(html); w.document.close();
 }

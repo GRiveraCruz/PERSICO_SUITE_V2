@@ -13996,9 +13996,13 @@ def api_reassign_pdf(order_number):
         <div class="sub">Fecha: {order.get('created_at','')[:10]} &nbsp;|&nbsp; Generada por: <b>{_html.escape(order.get('created_by') or '— (orden anterior al registro de usuario)')}</b>
           {('&nbsp;|&nbsp; Origen: ' + _html.escape(order['origen'])) if order.get('origen') else ''} &nbsp;|&nbsp; Persico México</div>
         <table>
-          <tr><th>No. Parte</th><th>Fabricante</th><th>Descripción</th><th>Job</th><th style="text-align:right">Cant.</th><th style="text-align:right">Costo Unit.</th><th style="text-align:right">Total USD</th><th>Agregó</th></tr>
+          <tr><th>No. Parte</th><th>Fabricante</th><th>Descripción</th><th>Ubicación</th><th>Job</th><th style="text-align:right">Cant.</th><th style="text-align:right">Costo Unit.</th><th style="text-align:right">Total USD</th><th>Agregó</th></tr>
         """
         total = 0.0
+        _stk_idx = {}
+        try:
+            for _r in stock_load(): _stk_idx.setdefault((_req_pn(_r.get("part_number")), str(_r.get("manufacturer") or "").upper()), _r)
+        except Exception: pass
         for item in order.get("items",[]):
             t = float(item.get("total_cost",0))
             total += t
@@ -14006,6 +14010,7 @@ def api_reassign_pdf(order_number):
               <td>{item.get('part_number','')}</td>
               <td>{item.get('manufacturer','')}</td>
               <td>{item.get('description','')}</td>
+              <td style="white-space:nowrap">{_html.escape(item.get('ubicacion') or (_stk_ubicacion(_stk_idx[(_req_pn(item.get('part_number')), str(item.get('manufacturer') or '').upper())]) + ' (actual)' if (_req_pn(item.get('part_number')), str(item.get('manufacturer') or '').upper()) in _stk_idx else '—'))}</td>
               <td>{item.get('job','')}</td>
               <td style="text-align:right">{item.get('quantity',0)}</td>
               <td style="text-align:right">${item.get('unit_cost',0):,.2f}</td>
@@ -15874,7 +15879,9 @@ def api_requisiciones_reasignar_stock():
                 disponible[id(r)] -= q; asignado += q
                 ra_items.append({"part_number": r.get("part_number", ""), "manufacturer": r.get("manufacturer", ""),
                                  "description": r.get("description", ""), "label_code": r.get("label_code", ""),
-                                 "job": job, "quantity": q, "unit_cost": float(r.get("last_cost") or 0)})
+                                 "job": job, "quantity": q, "unit_cost": float(r.get("last_cost") or 0),
+                                 "section": r.get("section", "") or "", "box": r.get("box", "") or "",      # rev182: ubicación en almacén
+                                 "ubicacion": _stk_ubicacion(r)})
             resultado.append({"item_id": it.get("item_id"), "part_number": it.get("part_number"),
                               "pedido": pedido, "asignado": asignado})
         if not ra_items:
@@ -15912,6 +15919,11 @@ def api_requisiciones_reasignar_stock():
         return jsonify(body)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+def _stk_ubicacion(r):
+    """rev182: «Sección A · Caja 24A» a partir del registro de Stock."""
+    sec, caja = str(r.get("section") or "").strip(), str(r.get("box") or "").strip()
+    return " · ".join(x for x in ((f"Sección {sec}" if sec else ""), (f"Caja {caja}" if caja else "")) if x) or "Sin ubicación"
 
 @app.route("/api/requisiciones/buscar-stock", methods=["POST"])
 def api_requisiciones_buscar_stock():
@@ -15951,6 +15963,10 @@ def api_requisiciones_buscar_stock():
         qty_stock = sum(float(r.get("quantity") or 0) for r in s_hits)
         row = {"part_number": it.get("part_number"), "quantity_requerida": qty_req,
                "quantity_en_stock": qty_stock, "estatus": _estatus(qty_stock, qty_req),
+               # rev182: dónde está cada registro de Stock (sección / caja) y su descripción
+               "ubicaciones": [{"fabricante": r.get("manufacturer", ""), "part_number": r.get("part_number", ""), "descripcion": r.get("description", ""),
+                                "etiqueta": r.get("label_code", ""), "ubicacion": _stk_ubicacion(r), "cantidad": float(r.get("quantity") or 0),
+                                "unidad": r.get("unit", "")} for r in s_hits if float(r.get("quantity") or 0) > 0],
                # registros encontrados por etiqueta (no por No. de parte), para mostrarlo en pantalla
                "por_etiqueta": [f'{r.get("manufacturer","")} {r.get("part_number","")}'.strip() for r in s_lbl]}
         if ver_consig and consig_error is None:
