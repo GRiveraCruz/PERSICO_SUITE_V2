@@ -4650,6 +4650,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
         <div style="display:flex;flex-direction:column;gap:8px;padding:4px 0">
           <div><span style="font-size:10px;color:var(--muted)">DIRECCIÓN</span><div id="pp-dir" style="color:var(--muted2);font-size:12px">—</div></div>
           <div><span style="font-size:10px;color:var(--muted)">TELÉFONO</span><div id="pp-tel" style="color:var(--text);font-size:13px">—</div></div>
+          <div><span style="font-size:10px;color:var(--muted)">CORREO</span><div id="pp-email" style="color:var(--text);font-size:13px;word-break:break-all">—</div></div>
           <div><span style="font-size:10px;color:var(--muted)">CLASIFICACIÓN</span><div id="pp-clas" style="color:var(--muted2);font-size:12px">—</div></div>
         </div>
         <div class="sl">Condiciones Comerciales</div>
@@ -7492,6 +7493,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
       <div class="fr">
         <div class="fi"><label>RFC</label><input type="text" id="pn-rfc" placeholder="RFC" style="text-transform:uppercase;font-family:'DM Mono',monospace"></div>
         <div class="fi"><label>Teléfono</label><input type="text" id="pn-tel" placeholder="55 0000 0000"></div>
+        <div class="fi"><label>Correo (envío de OC)</label><input type="text" id="pn-email" placeholder="ventas@proveedor.com, compras@proveedor.com"></div>
       </div>
       <div class="fr">
         <div class="fi" style="flex:2"><label>Calle</label><input type="text" id="pn-calle" placeholder="Calle o Av."></div>
@@ -8066,6 +8068,10 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
             <div>RFC: <span id="gpo-sup-rfc" style="color:var(--text)"></span></div>
             <div>Moneda: <span id="gpo-sup-moneda" style="color:var(--gold)"></span></div>
             <div>Pago: <span id="gpo-sup-pago" style="color:var(--text)"></span></div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+            <label style="display:flex;gap:5px;align-items:center;font-size:11.5px;color:var(--text);white-space:nowrap;cursor:pointer"><input type="checkbox" id="gpo-sup-enviar"> ✉ Enviar la OC por correo al proveedor</label>
+            <input type="text" id="gpo-sup-email" placeholder="correo@proveedor.com" style="flex:1;min-width:200px;background:var(--inp);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px">
           </div>
         </div>
         <input type="hidden" id="gpo-sup-data">

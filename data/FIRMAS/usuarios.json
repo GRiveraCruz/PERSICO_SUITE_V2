@@ -1,0 +1,27 @@
+[
+ {
+  "usuario": "admin",
+  "nombre": "ADMIN",
+  "rol": "Administrador",
+  "email": "a@ejemplo.com",
+  "activo": true,
+  "password_hash": "$2b$12$kBpvmz/HIhNSxHrP6YIFbeWNTCUbfLnQk0AbphIJdx6P1nhl72K7W"
+ },
+ {
+  "usuario": "sol1",
+  "nombre": "SOL1",
+  "rol": "Solicitante",
+  "email": "s1@ejemplo.com",
+  "activo": true,
+  "password_hash": "$2b$12$ieUAG.4vvgGFjrLK1ODMw.Acgmfi5aCHMYU/COrMm5QWwWl2IN7hS",
+  "ultimo_acceso": "2026-12-02T14:32:05"
+ },
+ {
+  "usuario": "sol2",
+  "nombre": "SOL2",
+  "rol": "Solicitante",
+  "email": "s2@ejemplo.com",
+  "activo": true,
+  "password_hash": "$2b$12$iBzO/pQNDmJeenFWoflWOOKgvYdTX2lcBz383Mdj.p3p7IFCpT/4K"
+ }
+]

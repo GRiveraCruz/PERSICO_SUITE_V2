@@ -3891,7 +3891,7 @@ function poRender(){
 
     // PDF: GPO-generated records use gpo PDF, IPO-only records use IPO PDF endpoint
     const pdfBtn = r.gpo_number                                   /* rev118: cualquier renglón de una PO generada abre su PDF completo */
-      ? `<button onclick="window.open('/api/gpo/${esc(r.gpo_number)}/pdf','_blank')" class="btn-reload" style="font-size:10px;padding:3px 8px">PDF</button>`
+      ? `<button onclick="window.open('/api/gpo/${esc(r.gpo_number)}/pdf','_blank')" class="btn-reload" style="font-size:10px;padding:3px 8px">PDF</button> <button onclick="gpoReenviarCorreo('${esc(r.gpo_number)}','')" class="btn-reload" title="Enviar la OC por correo al proveedor" style="font-size:10px;padding:3px 8px">✉</button>`
       : (r.part_number || r._split_origin)
       ? `<button onclick="window.open('/api/po/${poActiveYear}/pdf/${esc(r.clave||r.gpo_number)}?idx=${sameClaveIdx}','_blank')" class="btn-reload" style="font-size:10px;padding:3px 8px">PDF</button>`
       : '—';
@@ -6233,6 +6233,7 @@ function adminSelectUser(uname) {
         <label for="admin-cmo-${uname}" style="font-size:12px;font-weight:600;cursor:pointer">🔒 Puede ver las tablas de Costo de mano de obra (Management) <span style="font-weight:400;color:var(--muted2)">· además se pide su contraseña al abrirlas</span></label>
         ${isAdmin?'<span style="font-size:10px;color:var(--muted);margin-left:auto">Los administradores siempre pueden</span>':''}
       </div>
+      ${adminNotifHTML(uname, info)}
       <div style="display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.03);border:1px solid var(--border);border-radius:8px;padding:8px 14px;margin-bottom:14px">
         <label style="font-size:12px;font-weight:600;white-space:nowrap">👤 Persona en Control de Personal</label>
         <select onchange="adminSetTid('${esc(uname)}', this.value)" style="flex:1;background:var(--inp);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px">
@@ -10689,6 +10690,7 @@ function provOpenPanel(clave) {
   const dir = [r.calle, r.num_exterior, r.num_interior].filter(Boolean).join(' ');
   document.getElementById('pp-dir').textContent    = dir||'—';
   document.getElementById('pp-tel').textContent    = r.telefono||'—';
+  if(document.getElementById('pp-email')) document.getElementById('pp-email').textContent = r.email||'—';
   document.getElementById('pp-clas').textContent   = r.clasificacion||'—';
   document.getElementById('pp-fpago').textContent  = r.forma_pago||'—';
   document.getElementById('pp-tpago').textContent  = r.terminos_pago||'—';
@@ -10753,7 +10755,7 @@ function provOpenNew() {
   provEditClave = null;
   document.getElementById('prov-new-title').textContent = 'Nuevo Proveedor';
   document.getElementById('btn-prov-del').style.display = 'none';
-  ['pn-nombre','pn-rfc','pn-tel','pn-calle','pn-ni','pn-ne','pn-clas','pn-tpago','pn-dias'].forEach(id=>document.getElementById(id).value='');
+  ['pn-nombre','pn-rfc','pn-tel','pn-email','pn-calle','pn-ni','pn-ne','pn-clas','pn-tpago','pn-dias'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('pn-clave').value  = '';
   document.getElementById('pn-fult').value   = '';
   document.getElementById('pn-est').value    = 'Activo';
@@ -10772,6 +10774,7 @@ function provOpenEdit(clave) {
   document.getElementById('pn-nombre').value  = r.nombre||'';
   document.getElementById('pn-rfc').value     = r.rfc||'';
   document.getElementById('pn-tel').value     = r.telefono||'';
+  document.getElementById('pn-email').value   = r.email||'';
   document.getElementById('pn-calle').value   = r.calle||'';
   document.getElementById('pn-ni').value      = r.num_interior||'';
   document.getElementById('pn-ne').value      = r.num_exterior||'';
@@ -10816,6 +10819,7 @@ async function saveProveedor() {
     num_interior:document.getElementById('pn-ni').value.trim(),
     num_exterior:document.getElementById('pn-ne').value.trim(),
     telefono:    document.getElementById('pn-tel').value.trim(),
+    email:       document.getElementById('pn-email').value.trim(),
     clasificacion:document.getElementById('pn-clas').value.trim(),
     fecha_ultima_compra:document.getElementById('pn-fult').value,
     forma_pago:  document.getElementById('pn-fpago').value,
@@ -11094,6 +11098,7 @@ function gpoSelectSupplier(p) {
   document.getElementById('gpo-sup-moneda').textContent = p.moneda||'MXN';
   document.getElementById('gpo-sup-pago').textContent   = p.forma_pago||'—';
   document.getElementById('gpo-sup-data').value = JSON.stringify(p);
+  gpoSupEmailSet(p);                                                         // rev187
 }
 
 function gpoClearSupplier() {
@@ -11540,7 +11545,10 @@ async function saveGPO() {
       esquema_tributario: esquemaSel || null,
       moneda,
       fx_rate:   moneda==='MXN' ? (gpoCurrentFX||null) : null,
+      correo_proveedor: (document.getElementById('gpo-sup-email')?.value||'').trim(),         // rev187
+      enviar_proveedor: !!document.getElementById('gpo-sup-enviar')?.checked,
     };
+    if(payload.enviar_proveedor && !/\S+@\S+\.\S+/.test(payload.correo_proveedor)){ toast('Captura el correo del proveedor o desmarca «Enviar por correo»','er'); return; }
     let d = await fetch('/api/gpo',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload)}).then(r=>r.json());
     // rev107: el No. de PO de SAE ya existe en otra orden → confirmar antes de emitir
@@ -22299,4 +22307,40 @@ async function correoPrueba(){
   const d = await apiCall('POST','/correo/prueba',{para});
   if(d.error) toast('No se envió: '+d.error,'er',12000); else toast('Correo de prueba enviado a '+para,'ok');
   correoAbrir();
+}
+
+// ── rev187: correo y notificaciones por usuario ──
+let _notifTipos = null;
+fetch('/api/notificaciones/tipos').then(r=>r.json()).then(d=>{ _notifTipos = d; }).catch(()=>{});
+function adminNotifHTML(uname, info){
+  const tipos = (_notifTipos && _notifTipos.tipos) || [];
+  const sel = new Set(info.notificaciones||[]), u = esc(uname);
+  return `<div style="background:rgba(37,99,235,.05);border:1px solid rgba(37,99,235,.25);border-radius:8px;padding:10px 14px;margin-bottom:14px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><label style="font-size:12px;font-weight:600;white-space:nowrap">✉ Correo electrónico</label>
+      <input type="email" id="admin-mail-${u}" value="${esc(info.email||'')}" placeholder="nombre@persico.com" style="flex:1;min-width:220px;background:var(--inp);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px">
+      <button class="btn-reload" style="font-size:11px" onclick="adminGuardarNotif('${u}')">Guardar</button></div>
+    <div style="font-size:11px;font-weight:700;margin:8px 0 4px">Avisos por correo que recibe${_notifTipos && !_notifTipos.correo_configurado?' <span style="color:var(--amber);font-weight:400">· el correo del servidor aún no está configurado (Config ▸ Correo)</span>':''}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 14px">${tipos.map(t=>`<label style="font-size:11.5px;display:flex;gap:6px;align-items:center;cursor:pointer">
+      <input type="checkbox" class="admin-notif-${u}" value="${t.clave}" ${sel.has(t.clave)?'checked':''} onchange="adminGuardarNotif('${u}')">${esc(t.nombre)}</label>`).join('')}</div>
+    <div style="font-size:10.5px;color:var(--muted);margin-top:6px">Sin marcar nada, el usuario recibe siempre sus propias salidas de material: al generarlas y cuando se surten.</div></div>`;
+}
+async function adminGuardarNotif(uname){
+  const email = (document.getElementById('admin-mail-'+uname)?.value||'').trim();
+  const notificaciones = [...document.querySelectorAll('.admin-notif-'+CSS.escape(uname)+':checked')].map(c=>c.value);
+  if(notificaciones.length && !email){ toast('Captura el correo del usuario para enviarle avisos','er'); return; }
+  const d = await fetch('/api/admin/users/'+encodeURIComponent(uname),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({email, notificaciones})}).then(r=>r.json());
+  if(d.error){ toast(d.error,'er'); return; }
+  if(_adminUsersData?.users?.[uname]) Object.assign(_adminUsersData.users[uname], {email, notificaciones});
+  toast('Correo y avisos guardados ✓','ok');
+}
+// Orden de compra: correo del proveedor
+function gpoSupEmailSet(p){
+  const i = document.getElementById('gpo-sup-email'), c = document.getElementById('gpo-sup-enviar');
+  if(!i) return; i.value = (p && p.email) || ''; c.checked = !!i.value;
+}
+async function gpoReenviarCorreo(po, sugerido){
+  const para = prompt(`Enviar la orden de compra ${po} por correo al proveedor.\nCorreo(s) separados por coma (vacío = el correo del proveedor en el catálogo):`, sugerido||'');
+  if(para===null) return;
+  const d = await apiCall('POST', `/gpo/${encodeURIComponent(po)}/enviar-correo`, {para});
+  if(d.error) toast('No se envió: '+d.error,'er',10000); else toast(`Orden ${po} enviada a ${para}`,'ok');
 }

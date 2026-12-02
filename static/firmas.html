@@ -76,7 +76,7 @@ function abrirMo(html){ $('#mo-body').innerHTML = html; $('#mo').classList.add('
 // ── Inicio / login ──
 async function iniciar(){
   const d = await (await fetch('/firmas/api/estado',{credentials:'same-origin'})).json();
-  if(d.usuario){ YO = d.usuario; VISTA = YO.rol==='Solicitante' ? 'registro' : 'pendientes'; pintarApp(); return; }
+  if(d.usuario){ YO = d.usuario; VISTA = 'pendientes'; pintarApp(); return; }
   if(d.sin_usuarios) return pintarConfigurar(d.puede_configurar);
   pintarLogin();
 }
@@ -114,7 +114,7 @@ async function logout(){ await api('POST','/logout',{}); YO=null; pintarLogin();
 // ── App ──
 function tabs(){
   const t = [];
-  if(YO.rol!=='Solicitante') t.push(['pendientes','Por firmar']);
+  t.push(['pendientes','Por firmar']);                                    // rev188: también solicitantes
   if(YO.rol!=='Firmante') t.push(['nueva','Nueva solicitud']);
   t.push(['registro','Registro de cotizaciones']);
   if(YO.rol==='Administrador') t.push(['usuarios','Usuarios']);
@@ -208,10 +208,10 @@ async function vNueva(){
    <div class="card"><b>4 · Firmantes</b><div class="sub">Deben autorizar todos los seleccionados (en cualquier orden). Un rechazo cierra la solicitud.</div><div id="nfi" style="margin-top:8px">Cargando…</div></div>
    <div class="card fila" style="justify-content:flex-end"><div class="err" id="nerr" style="flex:1"></div><button class="btn btn-p" id="nbtn" onclick="nvEnviar()">Enviar solicitud de firma</button></div>`;
   const [j, u, tc] = await Promise.all([api('GET','/jobs'), api('GET','/usuarios'), api('GET','/tipo-cambio')]);
-  JOBS = j.jobs||[]; FIRMANTES = (u.usuarios||[]).filter(x=>x.activo!==false && ['Firmante','Administrador'].includes(x.rol)); NV.tc = tc.tipo_cambio;
+  JOBS = j.jobs||[]; FIRMANTES = (u.usuarios||[]).filter(x=>x.activo!==false && x.usuario!==YO.usuario); NV.tc = tc.tipo_cambio;
   $('#nj').innerHTML = '<option value="">— Elige el Job —</option>' + JOBS.map(x=>`<option value="${esc(x.job)}">${esc(x.job)} — ${esc(x.cliente)} ${x.descripcion?'· '+esc(x.descripcion).slice(0,50):''}</option>`).join('');
   $('#nfi').innerHTML = FIRMANTES.map(x=>`<label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink);font-weight:500;margin:6px 0">
-     <input type="checkbox" class="nfc" value="${esc(x.usuario)}" style="width:auto"> ${esc(x.nombre||x.usuario)} <span class="sub">${esc(x.puesto||'')} · ${esc(x.rol)}</span></label>`).join('') || '<div class="err">No hay usuarios Firmante activos. Pide al Administrador que los dé de alta.</div>';
+     <input type="checkbox" class="nfc" value="${esc(x.usuario)}" style="width:auto"> ${esc(x.nombre||x.usuario)} <span class="sub">${esc(x.puesto||'')} · ${esc(x.rol)}</span></label>`).join('') || '<div class="err">No hay otros usuarios activos. Pide al Administrador que los dé de alta.</div>';
   if(NV.tc) $('#ntc').value = Number(NV.tc).toFixed(4);
   nvAjRender();
 }
@@ -311,7 +311,7 @@ async function cancelarSol(id){ const m = prompt('Motivo de la cancelación:'); 
 async function vUsuarios(){
   const d = await api('GET','/usuarios');
   $('#main').innerHTML = `<div class="card"><div class="fila" style="justify-content:space-between"><div><h2>Usuarios del portal</h2>
-      <div class="sub">Administrador: todo · Solicitante: sube cotizaciones y pide firmas · Firmante: revisa, firma y agrega notas.</div></div><button class="btn btn-p" onclick="formUsuario()">＋ Usuario</button></div>
+      <div class="sub">Administrador: todo · Solicitante: sube cotizaciones y pide firmas · Firmante: revisa, firma y agrega notas. Cualquier perfil puede ser elegido como firmante.</div></div><button class="btn btn-p" onclick="formUsuario()">＋ Usuario</button></div>
     <table style="margin-top:12px"><tr><th>Usuario</th><th>Nombre</th><th>Puesto</th><th>Perfil</th><th>Estatus</th><th>Último acceso</th></tr>
     ${(d.usuarios||[]).map(u=>`<tr class="click" onclick='formUsuario(${JSON.stringify(u).replace(/'/g,"&#39;")})'><td class="mono">${esc(u.usuario)}</td><td>${esc(u.nombre)}</td><td>${esc(u.puesto||'')}</td><td>${esc(u.rol)}</td>
       <td>${u.activo===false?'<span class="st st-Cancelada">Inactivo</span>':'<span class="st st-Autorizada">Activo</span>'}</td><td>${fdt(u.ultimo_acceso)}</td></tr>`).join('')}</table></div>

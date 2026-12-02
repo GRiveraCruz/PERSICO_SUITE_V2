@@ -952,6 +952,8 @@ def require_login():
         return None
     if request.path.startswith("/api/tareas/externo"):
         return None
+    if request.path.startswith("/oc/"):                              # rev187: OC para el proveedor (enlace firmado)
+        return None
     if request.path == "/api/correo/externo":                       # rev186: correos del kiosco (X-Sync-Key)
         return None
     if request.path == "/firmas" or request.path.startswith("/firmas/"):   # rev183: portal de firmas (usuarios propios)
@@ -11935,6 +11937,14 @@ def api_admin_update_user(username):
         users[username]["puede_ver_salarios"] = bool(data["puede_ver_salarios"])
     if "puede_ver_costo_mo" in data:     # rev128: tablas de Costo de mano de obra
         users[username]["puede_ver_costo_mo"] = bool(data["puede_ver_costo_mo"])
+    if "email" in data:   # rev187: correo para notificaciones
+        em = str(data.get("email") or "").strip()[:120]
+        if em and not re.match(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$", em): return jsonify({"error": "Correo no válido"}), 400
+        users[username]["email"] = em or None
+    if "notificaciones" in data:
+        validos = {"cotizacion_creada", "cotizacion_ganada", "cpo_registrada", "job_creado", "salida_generada", "salida_surtida", "orden_cobro",
+                   "personal_alta_baja", "orden_produccion", "requisicion_carga", "orden_compra"}
+        users[username]["notificaciones"] = sorted({str(x) for x in (data.get("notificaciones") or []) if str(x) in validos})
     if "tid" in data:   # rev94: persona de Control de Personal ligada al usuario (KPIs personales)
         users[username]["tid"] = (str(data.get("tid") or "").strip() or None)
     if "pm_names" in data:
@@ -14118,6 +14128,7 @@ def api_create_proveedor():
                 "num_interior":      str(data.get("num_interior","")).strip(),
                 "num_exterior":      str(data.get("num_exterior","")).strip(),
                 "telefono":          str(data.get("telefono","")).strip(),
+                "email":             str(data.get("email","")).strip()[:200],          # rev187
                 "clasificacion":     str(data.get("clasificacion","")).strip(),
                 "forma_pago":        str(data.get("forma_pago","Transferencia")),
                 "terminos_pago":     str(data.get("terminos_pago","")).strip(),
@@ -14141,7 +14152,7 @@ def api_update_proveedor(clave):
             rec = next((r for r in records if int(r.get("clave",0))==clave), None)
             if not rec: return jsonify({"error":"Proveedor no encontrado"}), 404
             for k in ["estatus","nombre","rfc","calle","num_interior","num_exterior",
-                      "telefono","clasificacion","forma_pago","terminos_pago","moneda","fecha_ultima_compra"]:
+                      "telefono","email","clasificacion","forma_pago","terminos_pago","moneda","fecha_ultima_compra"]:
                 if k in data: rec[k] = str(data[k]).strip()
             if "dias_credito" in data or "terminos_pago" in data:            # rev123
                 rec["dias_credito"] = _dias_credito_num(data.get("dias_credito", rec.get("dias_credito")), rec.get("terminos_pago"))
@@ -21773,6 +21784,7 @@ def api_create_salida():
                 "id": _doc_next_number("WO"),
                 "job": job, "solicitante": solicitante, "items": sal_items,
                 "status": "Pendiente", "fecha": now[:10], "created_at": now,
+                "created_by": session.get("user", ""),                     # rev189: para avisarle por correo
                 "surtido_at": None, "surtido_by": None,
             }
             records = salida_load(); records.append(rec); salida_save(records)
@@ -26381,7 +26393,7 @@ def fp_mi_password():
 def fp_usuarios_list():
     us = _fp_usuarios()
     if g.fp["rol"] != "Administrador":          # los demás solo ven a quién pueden elegir como firmante
-        us = [x for x in us if x.get("activo", True) and x["rol"] in ("Firmante", "Administrador")]
+        us = [x for x in us if x.get("activo", True)]          # rev188: cualquier perfil puede ser firmante
         return jsonify({"usuarios": [{k: x.get(k) for k in ("usuario", "nombre", "puesto", "rol")} for x in us]})
     return jsonify({"usuarios": [_fp_publico(x) for x in us], "accesos": list(reversed(_fp_get("accesos", []) or []))[:100]})
 
@@ -26510,7 +26522,7 @@ def fp_crear():
         except (TypeError, ValueError): tc = 0
         if not tc or tc <= 1: return jsonify({"error": "No hay tipo de cambio del día: captúralo para convertir a USD"}), 400
     monto_usd = round(monto / tc, 2) if moneda == "MXN" else monto
-    validos = {x["usuario"]: x for x in _fp_usuarios() if x.get("activo", True) and x["rol"] in ("Firmante", "Administrador")}
+    validos = {x["usuario"]: x for x in _fp_usuarios() if x.get("activo", True) and x["usuario"] != g.fp["usuario"]}   # rev188: todos los perfiles, menos quien solicita
     firm = []
     for uf in d.get("firmantes") or []:
         if uf in validos and uf not in [x["usuario"] for x in firm]:
@@ -26584,7 +26596,7 @@ def fp_archivo(sid):
     return Response(data, mimetype=mt, headers={"Content-Disposition": f'{disp}; filename="{nombre}"'})
 
 @app.route("/firmas/api/solicitudes/<sid>/firmar", methods=["POST"])
-@_fp_req("Administrador", "Firmante")
+@_fp_req()                                                                     # rev188: firma quien esté asignado, sea cual sea su perfil
 def fp_firmar(sid):
     b = request.json or {}
     dec = b.get("decision")
@@ -26600,6 +26612,7 @@ def fp_firmar(sid):
         if s["estatus"] != "Pendiente": return jsonify({"error": f"La solicitud ya está {s['estatus']}"}), 409
         f = next((y for y in s["firmantes"] if y["usuario"] == g.fp["usuario"]), None)
         if not f: return jsonify({"error": "No eres firmante de esta solicitud"}), 403
+        if s.get("creado_por") == g.fp["usuario"]: return jsonify({"error": "No puedes firmar tu propia solicitud"}), 403   # rev188
         if f.get("decision"): return jsonify({"error": "Ya firmaste esta solicitud"}), 409
         fecha = _fp_ahora()
         huella = hashlib.sha256("|".join([sid, s["archivo"]["sha256"], f"{s['monto']:.2f}", s["moneda"], s["job"], g.fp["usuario"], dec, fecha, nota]).encode()).hexdigest()
@@ -26876,6 +26889,364 @@ def _fp_aviso_cierre(s):
               + (f"<p>Rechazó <b>{e(rech['nombre'])}</b>: {e(rech.get('nota') or '')}</p>" if rech else "<p>Firmaron todos los firmantes.</p>"))
     correo_enviar(para, f"{s['id']} {s['estatus']} · Job {s['job']}", _correo_html(f"Solicitud {s['estatus'].lower()}", cuerpo,
                   {"url": _fp_url_portal(), "texto": "Ver en el portal"}), origen="firmas")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  rev187 — NOTIFICACIONES POR CORREO DEL ERP
+#  Cada usuario de la Suite tiene su correo y elige (Config ▸ Administrador) qué avisos recibe.
+#  Los avisos se disparan después de que la operación se guardó con éxito (after_request), así no se
+#  modifica la lógica de cada módulo y un fallo del correo nunca afecta la operación.
+# ══════════════════════════════════════════════════════════════════════════════
+NOTIF_TIPOS = [
+    ("cotizacion_creada",  "Creación de una cotización"),
+    ("cotizacion_ganada",  "Cotización ganada"),
+    ("cpo_registrada",     "Registro de una venta (CPO)"),
+    ("job_creado",         "Creación de un Job, PT o SV"),
+    ("salida_generada",    "Salida de material generada (lista de materiales)"),
+    ("salida_surtida",     "Salida de material surtida"),
+    ("orden_cobro",        "Orden de cobro generada"),
+    ("personal_alta_baja", "Alta o baja de un trabajador"),
+    ("orden_produccion",   "Orden de producción generada"),
+    ("requisicion_carga",  "Requisición de compra subida o actualizada"),
+    ("orden_compra",       "Orden de compra emitida"),
+]
+_NOTIF_NOMBRE = dict(NOTIF_TIPOS)
+
+@app.route("/api/notificaciones/tipos", methods=["GET"])
+def api_notif_tipos():
+    return jsonify({"tipos": [{"clave": k, "nombre": n} for k, n in NOTIF_TIPOS], "correo_configurado": _correo_listo()})
+
+def _notif_destinatarios(tipo):
+    try:
+        auth = _load_auth(); users = users_load()
+    except Exception as e:
+        print(f"[NOTIF] usuarios: {e}"); return []
+    out = []
+    for u, info in users.items():
+        if not (auth.get(u) or {}).get("active", True): continue
+        mail = str(info.get("email") or "").strip()
+        if tipo in (info.get("notificaciones") or []) and _CORREO_RE.match(mail): out.append(mail)
+    return list(dict.fromkeys(out))
+
+def _notif_base_url():
+    base = (_os.environ.get("SUITE_PUBLIC_URL") or "").strip().rstrip("/")
+    if base: return base
+    try: return request.host_url.rstrip("/").replace("http://", "https://")
+    except Exception: return ""
+
+def _notif_correo_usuario(*nombres):
+    """rev189: correo del perfil de uno o más usuarios del ERP (por usuario o por nombre visible)."""
+    out = []
+    try:
+        users = users_load()
+        for n in nombres:
+            k = str(n or "").strip().lower()
+            if not k: continue
+            for u, info in users.items():
+                if k in (u.lower(), str(info.get("name") or info.get("nombre") or info.get("display_name") or "").strip().lower()):
+                    m = str(info.get("email") or "").strip()
+                    if _CORREO_RE.match(m): out.append(m)
+                    break
+    except Exception as e:
+        print(f"[NOTIF] correo usuario: {e}")
+    return out
+
+def notificar(tipo, asunto, titulo, cuerpo_html, boton=None, directos=None):
+    """directos: correos que reciben el aviso siempre (p. ej. quien generó la salida), además de los suscritos."""
+    directos = [m for m in (directos or []) if m]
+    para = list(dict.fromkeys(directos + _notif_destinatarios(tipo)))
+    if not para: return
+    if boton is None: boton = {"url": _notif_base_url() or None, "texto": "Abrir Persico Suite"}
+    pie = f"<p style='color:#888;font-size:11px;margin-top:18px'>Recibes este aviso porque tienes activada la notificación «{_html.escape(_NOTIF_NOMBRE.get(tipo, tipo))}» en tu perfil de Persico Suite, o porque el movimiento es tuyo.</p>"
+    correo_enviar(para, asunto, _correo_html(titulo, cuerpo_html + pie, boton), origen="erp · " + tipo)
+
+def _n_tabla(filas):
+    """[(etiqueta, valor), …] → tabla de datos."""
+    e = _html.escape
+    return "<table cellpadding='4' style='font-size:14px;border-collapse:collapse'>" + "".join(
+        f"<tr><td style='color:#666;padding-right:14px;vertical-align:top'>{e(str(k))}</td><td><b>{e(str(v))}</b></td></tr>" for k, v in filas if v not in (None, "")) + "</table>"
+
+def _n_items(cols, filas):
+    e = _html.escape
+    th = "".join(f"<th style='text-align:left;background:#1f3864;color:#fff;padding:5px 7px;font-size:11px'>{e(c)}</th>" for c in cols)
+    tr = "".join("<tr>" + "".join(f"<td style='border-bottom:1px solid #e5e7eb;padding:5px 7px;font-size:12px'>{e(str(v if v is not None else ''))}</td>" for v in f) + "</tr>" for f in filas)
+    return f"<table cellspacing='0' style='border-collapse:collapse;width:100%;margin-top:8px'><tr>{th}</tr>{tr}</table>"
+
+def _n_money(v, mon=""):
+    try: return f"${float(v):,.2f}" + (f" {mon}" if mon else "")
+    except (TypeError, ValueError): return str(v or "")
+
+def _n_quien(): return session.get("user", "") if request else ""
+
+# ── Orden de compra: enlace firmado para el proveedor (sin iniciar sesión) ──
+def _oc_token(po):
+    import hmac as _hm
+    return _hm.new(str(app.secret_key).encode(), ("oc|" + po.upper()).encode(), hashlib.sha256).hexdigest()[:32]
+
+@app.route("/oc/<po>/<token>")
+def oc_publica(po, token):
+    import hmac as _hm
+    if not _hm.compare_digest(token, _oc_token(po)): return "Enlace no válido", 404
+    return api_gpo_pdf(po)
+
+def _oc_correo_proveedor(po, para):
+    rec = next((r for r in gpo_load() if r.get("po_number") == str(po).upper()), None)
+    if not rec: return False, "Orden no encontrada"
+    sup = rec.get("supplier") or {}; mon = rec.get("moneda") or "USD"; df = _datos_fiscales()
+    url = f"{_notif_base_url()}/oc/{rec['po_number']}/{_oc_token(rec['po_number'])}"
+    filas = [(i.get("part_number"), i.get("description"), i.get("quantity"), _n_money(i.get("unit_price")), _n_money(float(i.get("quantity") or 0) * float(i.get("unit_price") or 0)))
+             for i in rec.get("items") or []]
+    cuerpo = (f"<p>Estimado proveedor <b>{_html.escape(sup.get('nombre') or '')}</b>:</p>"
+              f"<p>{_html.escape(df.get('razon_social') or 'Persico')} le envía la orden de compra <b>{_html.escape(rec['po_number'])}</b>"
+              f"{(' (SAE ' + _html.escape(rec['po_sae']) + ')') if rec.get('po_sae') else ''}. Puede verla e imprimirla en el botón de abajo.</p>"
+              + _n_items(["No. parte", "Descripción", "Cant.", "Precio unit.", "Importe"], filas)
+              + _n_tabla([("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon))])
+              + (f"<p>Notas: {_html.escape(rec.get('notes'))}</p>" if rec.get("notes") else "")
+              + "<p>Favor de confirmar de recibido y la fecha de entrega.</p>")
+    ok, det = _correo_enviar_ya(para, f"Orden de compra {rec['po_number']} — {df.get('razon_social') or 'Persico'}",
+                                _correo_html(f"Orden de compra {rec['po_number']}", cuerpo, {"url": url, "texto": "Ver orden de compra"}), origen="erp · OC a proveedor")
+    if ok:
+        try:
+            with lock:
+                rs = gpo_load()
+                for r in rs:
+                    if r.get("po_number") == rec["po_number"]:
+                        r.setdefault("envios_correo", []).append({"fecha": datetime.datetime.now().isoformat(timespec="seconds"), "para": para, "por": _n_quien()})
+                gpo_save(rs)
+        except Exception as e: print(f"[NOTIF] registro envío OC: {e}")
+    return ok, det
+
+@app.route("/api/gpo/<po_number>/enviar-correo", methods=["POST"])
+def api_gpo_enviar_correo(po_number):
+    if not (can("create", "gpo") or is_admin()): return jsonify({"error": "Sin permiso"}), 403
+    txt = str((request.json or {}).get("para") or "").strip()
+    if not txt:                                  # vacío → correo del proveedor en el catálogo
+        rec = next((r for r in gpo_load() if r.get("po_number") == po_number.upper()), None) or {}
+        cl = (rec.get("supplier") or {}).get("clave")
+        txt = next((p_.get("email") or "" for p_ in prov_load() if cl is not None and str(p_.get("clave")) == str(cl)), "") or (rec.get("supplier") or {}).get("email") or ""
+    para = [p.strip() for p in re.split(r"[,;\s]+", txt) if _CORREO_RE.match(p.strip())]
+    if not para: return jsonify({"error": "El proveedor no tiene correo en el catálogo: escribe al menos uno"}), 400
+    ok, det = _oc_correo_proveedor(po_number, para)
+    return jsonify({"ok": True}) if ok else (jsonify({"error": det}), 502)
+
+# ── Captura del estado previo (para detectar «ganada» y «baja») ──
+@app.before_request
+def _notif_antes():
+    try:
+        r = request.url_rule.rule if request.url_rule else ""
+        if request.method == "PUT" and r == "/api/quotes/<int:row>":
+            q = _load_quotes(); i = request.view_args["row"]
+            g._notif_prev = q[i] if 0 <= i < len(q) else {}
+        elif request.method == "POST" and r == "/api/workflow/award":
+            q = _load_quotes(); i = int((request.get_json(silent=True) or {}).get("q_row", -1))
+            g._notif_prev = dict(q[i]) if 0 <= i < len(q) else {}
+        elif request.method == "PUT" and r == "/api/personal/<int:row>":
+            p = _load_personal(); i = request.view_args["row"]
+            g._notif_prev = dict(p[i]) if 0 <= i < len(p) else {}
+    except Exception as e:
+        print(f"[NOTIF] previo: {e}")
+
+@app.after_request
+def _notif_despues(resp):
+    try:
+        if request.method not in ("POST", "PUT") or not (200 <= resp.status_code < 300) or not request.url_rule: return resp
+        r = request.url_rule.rule
+        if r not in _NOTIF_RUTAS: return resp
+        d = resp.get_json(silent=True)
+        if d is None: return resp
+        _NOTIF_RUTAS[r](d)
+    except Exception as e:
+        print(f"[NOTIF] {request.path}: {e}")
+    return resp
+
+def _n_cot_datos(q):
+    return [("Cotización", q.get("qnum")), ("Cliente", q.get("customer")), ("Descripción", q.get("desc")),
+            ("Fecha límite", q.get("deadline")), ("Technical Sales", q.get("technicalSales")), ("Key Account Manager", q.get("keyAccountManager")), ("Registró", _n_quien())]
+
+def _n_quote_post(d):
+    notificar("cotizacion_creada", f"Nueva cotización {d.get('qnum')} · {d.get('customer') or ''}", "Nueva cotización", _n_tabla(_n_cot_datos(d)))
+    if d.get("awarded"): _n_ganada(d)
+
+def _n_ganada(d):
+    notificar("cotizacion_ganada", f"🏆 Cotización ganada {d.get('qnum')} · {d.get('customer') or ''}", "Cotización ganada", _n_tabla(_n_cot_datos(d)))
+
+def _n_quote_put(d):
+    if d.get("awarded") and not (getattr(g, "_notif_prev", {}) or {}).get("awarded"): _n_ganada(d)
+
+def _n_cpo(d):
+    c = d.get("record") or {}
+    notificar("cpo_registrada", f"Venta registrada {c.get('po_number') or c.get('id')} · Job {c.get('job')} · {_n_money(c.get('value'))}", "Nueva venta (CPO)",
+              _n_tabla([("CPO", c.get("id")), ("PO del cliente", c.get("po_number")), ("Job", c.get("job")), ("Cliente", c.get("customer") or c.get("customer_supplier")),
+                        ("Valor", _n_money(c.get("value"))), ("Tipo", c.get("type_name")), ("PM", c.get("pm")), ("Registró", _n_quien())]))
+
+def _n_job(d):
+    notificar("job_creado", f"Nuevo Job {d.get('job_number')} · {d.get('customer') or ''}", "Nuevo Job",
+              _n_tabla([("Job", d.get("job_number")), ("Cliente", d.get("customer")), ("Descripción", d.get("description")), ("PM", d.get("pm")),
+                        ("Fecha de envío", d.get("ship_date")), ("Registró", _n_quien())]))
+
+def _n_award(d):
+    """rev189: el flujo «Registrar Venta» (/api/workflow/award) crea CPO, Jobs y PT/SV en una sola llamada."""
+    r = d.get("results") or {}
+    prev = getattr(g, "_notif_prev", {}) or {}
+    q = next((x for x in _load_quotes() if x.get("qnum") == r.get("quote")), {})
+    if q and not prev.get("awarded"): _n_ganada(q)
+    if r.get("cpo"):
+        yr = (request.get_json(silent=True) or {}).get("cpo", {}).get("year") or (request.get_json(silent=True) or {}).get("cpo_year") or CURRENT_YEAR
+        c = next((x for x in cpo_load(int(yr)) if x.get("id") == r["cpo"]), None)
+        if c: _n_cpo({"record": c})
+    for jn in r.get("jobs") or []:
+        try: m = read_meta(jn)
+        except Exception: m = {"job_number": jn}
+        _n_job(m)
+    ps = r.get("pt_sv") or {}
+    if ps.get("number"):
+        regs = pt_load() if ps.get("kind") == "pt" else sv_load()
+        k = "pt_number" if ps.get("kind") == "pt" else "sv_number"
+        x = next((y for y in regs if y.get(k) == ps["number"]), None)
+        if x: _n_pt({"record": x}, ps["kind"].upper())
+
+def _n_pt(d, tipo):
+    x = d.get("record") or {}; num = x.get("pt_number") or x.get("sv_number")
+    notificar("job_creado", f"Nuevo {tipo} {num} · {x.get('customer') or ''}", f"Nuevo {tipo}",
+              _n_tabla([(tipo, num), ("Cliente", x.get("customer")), ("Programa", x.get("customer_program")), ("PM", x.get("pm")),
+                        ("Jobs", ", ".join(x.get("jobs") or [])), ("Notas", x.get("notes")), ("Registró", _n_quien())]))
+
+def _n_salida_tabla(x):
+    return _n_items(["No. parte", "Marca", "Descripción", "Etiqueta", "Cantidad"],
+                    [(i.get("part_number"), i.get("brand"), i.get("description"), i.get("label_code"), f"{float(i.get('quantity') or 0):g}") for i in x.get("items") or []])
+
+def _n_salida(d):
+    x = d.get("record") or {}
+    notificar("salida_generada", f"Salida de material {x.get('id')} · Job {x.get('job')} · {len(x.get('items') or [])} partida(s)", "Salida de material por surtir",
+              _n_tabla([("Salida", x.get("id")), ("Job", x.get("job")), ("Solicitante", x.get("solicitante")), ("Fecha", x.get("fecha")), ("Generó", _n_quien())]) + _n_salida_tabla(x),
+              {"url": f"{_notif_base_url()}/api/salida/{x.get('id')}/pdf", "texto": "Ver salida (PDF)"},
+              directos=_notif_correo_usuario(x.get("created_by") or _n_quien()))
+
+def _n_surtida(d):
+    x = d.get("record") or {}
+    notificar("salida_surtida", f"Salida surtida {x.get('id')} · Job {x.get('job')}", "Salida de material surtida",
+              _n_tabla([("Salida", x.get("id")), ("Job", x.get("job")), ("Solicitante", x.get("solicitante")), ("Surtió", x.get("surtido_by") or _n_quien()),
+                        ("Fecha", str(x.get("surtido_at") or "")[:16].replace("T", " "))]) + _n_salida_tabla(x),
+              directos=_notif_correo_usuario(x.get("created_by") or x.get("solicitante")))   # salidas anteriores: por solicitante
+
+def _n_cobro(d):
+    o = d.get("orden") or {}; h = o.get("hito") or {}
+    notificar("orden_cobro", f"Orden de cobro {o.get('oid')} · Job {o.get('job')} · {_n_money(o.get('total'), o.get('moneda'))}", "Nueva orden de cobro",
+              _n_tabla([("Orden", o.get("oid")), ("Job", o.get("job")), ("PT/SV", o.get("ptsv")), ("Cliente", o.get("cliente")),
+                        ("Hito", f"{h.get('nombre') or ''} {('(' + str(h.get('porcentaje')) + '%)') if h.get('porcentaje') else ''}".strip()),
+                        ("PO del cliente", o.get("cpo_po_number")), ("Subtotal", _n_money(o.get("subtotal"), o.get("moneda"))),
+                        ("Total", _n_money(o.get("total"), o.get("moneda"))), ("Generó", _n_quien())]))
+
+def _n_personal(d, previo=None):
+    est, ant = d.get("estado") or "Activo", (previo or {}).get("estado") if previo is not None else None
+    if previo is None: ev = "Alta"
+    elif est == "Baja" and ant != "Baja": ev = "Baja"
+    elif est == "Activo" and ant == "Baja": ev = "Reingreso"
+    else: return
+    notificar("personal_alta_baja", f"{ev} de trabajador · {d.get('nombre') or ''}", f"{ev} de trabajador",
+              _n_tabla([("Movimiento", ev), ("Trabajador", d.get("nombre")), ("ID", d.get("tid")), ("Puesto", d.get("puesto")), ("Área", d.get("area")),
+                        ("Fecha de ingreso", d.get("fecha_ingreso")), ("Fecha de baja", d.get("fecha_baja") if ev == "Baja" else None), ("Registró", _n_quien())]))
+
+def _n_op(d):
+    o = d.get("orden") or {}
+    pz = o.get("piezas") or o.get("items") or []
+    notificar("orden_produccion", f"Orden de producción {o.get('folio') or d.get('folio')} · Job {o.get('job')}", "Nueva orden de producción",
+              _n_tabla([("Orden", o.get("folio") or d.get("folio")), ("Job", o.get("job")), ("Prioridad", o.get("prioridad")),
+                        ("Entrega requerida", o.get("fecha_entrega")), ("Piezas", len(pz) or None), ("Generó", _n_quien())])
+              + (_n_items(["Pieza", "Descripción", "Material", "Acabado", "Cant.", "Mirror"],
+                          [(p.get("part_id") or p.get("part_number"), p.get("tipo") or p.get("description"), p.get("material"), p.get("acabado"),
+                            p.get("qty_normal", p.get("quantity")), p.get("qty_mirror")) for p in pz if isinstance(p, dict)]) if pz and isinstance(pz[0], dict) else ""))
+
+def _n_req(d):
+    job = request.form.get("job"); tipo = request.form.get("tipo")
+    nombre = {"electrico": "Eléctrico", "mecanico": "Mecánico", "componentes_mayores": "Componentes mayores", "manufactura": "Manufactura",
+              "servicios_especializados": "Servicios especializados"}.get(tipo, tipo)
+    rs = d.get("resumen") or {}
+    _NR = {"nuevo": "nuevos", "modificado": "modificados", "revision": "para revisión", "diferencia": "con diferencias", "ausente": "ya no vienen",
+           "reaparece": "reaparecen", "iguales": "sin cambios"}
+    det = ", ".join(f"{v} {_NR.get(k, k)}" for k, v in rs.items() if isinstance(v, (int, float)) and v) if isinstance(rs, dict) else ""
+    notificar("requisicion_carga", f"Requisición {nombre} · Job {job} · {'versión ' + str(d.get('version')) if d.get('version') else 'carga'}",
+              "Requisición de compra subida" if (d.get("version") or 1) == 1 else "Requisición de compra actualizada",
+              _n_tabla([("Job", job), ("BOM", nombre), ("Versión", d.get("version")), ("Renglones nuevos", d.get("agregados") or d.get("imported")),
+                        ("Cambios", det), ("Archivo", (request.files.get("file").filename if request.files.get("file") else None)), ("Subió", _n_quien())]))
+
+def _n_req_planos(d):
+    """rev189: BOM de Manufactura armado con planos PDF (/api/requisiciones/planos)."""
+    ok = [x for x in d.get("resultados") or [] if not x.get("error")]
+    if not ok: return
+    job = request.form.get("job")
+    nuevas = sum(1 for x in ok if x.get("nuevo")); revs = len(ok) - nuevas
+    filas = [(x.get("id"), x.get("revision"), "Nueva" if x.get("nuevo") else ("Reemplazo" if x.get("reemplazo") else "Nueva revisión"),
+              x.get("tipo"), x.get("material"), x.get("acabado")) for x in ok]
+    notificar("requisicion_carga", f"Requisición Manufactura · Job {job} · {len(ok)} plano(s)",
+              "Requisición de manufactura subida" if not revs else "Requisición de manufactura actualizada",
+              _n_tabla([("Job", job), ("BOM", "Manufactura"), ("Piezas nuevas", nuevas or None), ("Revisiones / reemplazos", revs or None), ("Subió", _n_quien())])
+              + _n_items(["DETAIL#", "Rev.", "Movimiento", "Tipo", "Material", "Acabado"], filas))
+
+def _n_req_lote(d):
+    """rev189: «Guardar cambios» de la tabla de Manufactura (/api/requisiciones/lote)."""
+    if not d.get("guardados") or not (_orm and _orm.DB_ENABLED): return
+    ids = [str(c.get("id")) for c in ((request.get_json(silent=True) or {}).get("cambios") or []) if c.get("id")]
+    err = {str(e.get("id")) for e in d.get("errores") or []}
+    ids = [i for i in ids if i not in err]
+    s_ = _sesion_propia()
+    try:
+        rows = s_.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id.in_(ids)).all() if ids else []
+        datos = [(r.job, r.tipo, r.data.get("part_number"), r.data.get("description") or r.data.get("tipo"), r.data.get("quantity") or r.data.get("qty_normal")) for r in rows]
+    finally:
+        s_.close()
+    _NB = {"electrico": "Eléctrico", "mecanico": "Mecánico", "componentes_mayores": "Componentes mayores", "manufactura": "Manufactura", "servicios_especializados": "Servicios especializados"}
+    for (job, tipo) in dict.fromkeys((x[0], x[1]) for x in datos):
+        fl = [x for x in datos if x[0] == job and x[1] == tipo]
+        notificar("requisicion_carga", f"Requisición {_NB.get(tipo, tipo)} actualizada · Job {job} · {len(fl)} renglón(es)", "Requisición de compra actualizada",
+                  _n_tabla([("Job", job), ("BOM", _NB.get(tipo, tipo)), ("Renglones modificados", len(fl)), ("Guardó", _n_quien())])
+                  + _n_items(["No. parte / DETAIL#", "Descripción", "Cantidad"], [(x[2], x[3], x[4]) for x in fl[:200]]))
+
+def _n_gpo(d):
+    po = d.get("po_number")
+    if not po: return
+    rec = next((r for r in gpo_load() if r.get("po_number") == po), None) or {}
+    sup = rec.get("supplier") or {}; mon = rec.get("moneda") or "USD"
+    filas = [(i.get("part_number"), i.get("description"), i.get("job"), i.get("quantity"), _n_money(i.get("unit_price"))) for i in rec.get("items") or []]
+    notificar("orden_compra", f"Orden de compra {po} · {sup.get('nombre') or ''} · {_n_money(rec.get('total'), mon)}", "Orden de compra emitida",
+              _n_tabla([("Orden", po), ("SAE", rec.get("po_sae")), ("Proveedor", sup.get("nombre")), ("Job", rec.get("job")),
+                        ("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)), ("Emitió", _n_quien())])
+              + _n_items(["No. parte", "Descripción", "Job", "Cant.", "Precio unit."], filas),
+              {"url": f"{_notif_base_url()}/api/gpo/{po}/pdf", "texto": "Ver orden de compra"})
+    b = request.get_json(silent=True) or {}
+    para = [p.strip() for p in re.split(r"[,;\s]+", str(b.get("correo_proveedor") or "")) if _CORREO_RE.match(p.strip())]
+    if b.get("enviar_proveedor") and para:
+        def _envio():
+            with app.test_request_context(base_url=_notif_base_url() or "http://localhost"):
+                _oc_correo_proveedor(po, para)
+        _thr_cache.Thread(target=_envio, daemon=True).start()
+    if para:                                    # guarda el correo en el catálogo si el proveedor no tenía
+        try:
+            with lock:
+                ps = prov_load(); cl = sup.get("clave")
+                for p_ in ps:
+                    if cl is not None and str(p_.get("clave")) == str(cl) and not p_.get("email"):
+                        p_["email"] = ", ".join(para); prov_save(ps); break
+        except Exception as e: print(f"[NOTIF] correo proveedor: {e}")
+
+_NOTIF_RUTAS = {
+    "/api/quotes": lambda d: _n_quote_post(d) if request.method == "POST" else None,
+    "/api/quotes/<int:row>": lambda d: _n_quote_put(d) if request.method == "PUT" else None,
+    "/api/cpo": lambda d: _n_cpo(d) if request.method == "POST" else None,
+    "/api/jobs": lambda d: _n_job(d) if request.method == "POST" and d.get("job_number") else None,
+    "/api/pt": lambda d: _n_pt(d, "PT") if request.method == "POST" else None,
+    "/api/sv": lambda d: _n_pt(d, "SV") if request.method == "POST" else None,
+    "/api/salida": lambda d: _n_salida(d) if request.method == "POST" else None,
+    "/api/workflow/award": lambda d: _n_award(d) if d.get("ok") else None,
+    "/api/salida/<sal_id>/surtir": lambda d: _n_surtida(d),
+    "/api/ordenes-cobro": lambda d: _n_cobro(d) if request.method == "POST" else None,
+    "/api/personal": lambda d: _n_personal(d) if request.method == "POST" and d.get("nombre") else None,
+    "/api/personal/<int:row>": lambda d: _n_personal(d, getattr(g, "_notif_prev", {}) or {}) if request.method == "PUT" else None,
+    "/api/ordenes-produccion": lambda d: _n_op(d) if request.method == "POST" else None,
+    "/api/requisiciones/upload": lambda d: _n_req(d),
+    "/api/requisiciones/planos": lambda d: _n_req_planos(d),
+    "/api/requisiciones/lote": lambda d: _n_req_lote(d),
+    "/api/gpo": lambda d: _n_gpo(d) if request.method == "POST" else None,
+}
 
 if __name__ == "__main__":
     print("=" * 60)
