@@ -8839,6 +8839,106 @@ async function reqUploadFile(file){
   }catch(e){ statusEl.innerHTML = `<span style="color:var(--red)">Error: ${e}</span>`; }
 }
 
+// ══ rev190: filtro dentro del BOM y búsqueda en todas las requisiciones ══
+const REQ_F_CAMPOS = ['part_number','brand','description','material','acabado','vendor','notas','grupo','uom','responsable','created_by','comprador','rev_plano','item_no','fabricacion'];
+function reqFiltroTexto(it){
+  return [...REQ_F_CAMPOS.map(k=>it[k]??''), ...(it.compras||[]).map(c=>c.po_number||''), ...(it.reasignaciones||[]).map(r=>r.order_number||'')].join(' ').toLowerCase();
+}
+function reqFiltroActivo(){ return !!((document.getElementById('req-f-q')?.value||'').trim() || document.getElementById('req-f-st')?.value); }
+function reqFiltroOk(it){
+  const q = (document.getElementById('req-f-q')?.value||'').trim().toLowerCase(), st = document.getElementById('req-f-st')?.value||'';
+  if(st==='__pend'){ if(!(reqPendiente(it)>0) || ['Cancelado','Homologado'].includes(it.status)) return false; }
+  else if(st && it.status!==st) return false;
+  if(!q) return true;
+  const t = reqFiltroTexto(it);
+  return q.split(/\s+/).every(w=>t.includes(w));
+}
+function reqFiltroOpciones(){
+  const sel = document.getElementById('req-f-st'); if(!sel) return;
+  const ops = reqCurrentTipo==='manufactura' ? REQ_MANUF_STATUS : REQ_STATUS_OPCIONES;
+  const clave = reqCurrentTipo==='manufactura' ? 'm' : 'c';
+  if(sel.dataset.clave===clave) return;
+  const prev = sel.value; sel.dataset.clave = clave;
+  sel.innerHTML = '<option value="">Todos los estatus</option><option value="__pend">Pendiente por comprar</option>' + ops.map(o=>`<option value="${o}">${o}</option>`).join('');
+  sel.value = [...sel.options].some(o=>o.value===prev) ? prev : '';
+}
+function reqFiltroInfo(n){
+  const el = document.getElementById('req-f-info'); if(!el) return;
+  el.textContent = reqFiltroActivo() ? `${n} de ${reqItems.length} renglón(es)` : '';
+}
+let _reqFiltroT = null;
+function reqFiltroCambio(){ clearTimeout(_reqFiltroT); _reqFiltroT = setTimeout(()=>reqRenderTable(), 150); }
+function reqFiltroLimpiar(){ const q=document.getElementById('req-f-q'), s=document.getElementById('req-f-st'); if(q) q.value=''; if(s) s.value=''; reqRenderTable(); }
+
+let _rbItems = [];
+function reqBuscarAbrir(){
+  const st = document.getElementById('rb-st');
+  if(!st.options.length){
+    const todos = [...new Set([...REQ_STATUS_OPCIONES, ...REQ_MANUF_STATUS])];
+    st.innerHTML = '<option value="">Todos</option><option value="pendiente">Pendiente por comprar</option>' + todos.map(o=>`<option value="${o}">${o}</option>`).join('');
+  }
+  document.getElementById('mo-req-buscar').classList.add('on');
+  setTimeout(()=>document.getElementById('rb-q').focus(), 50);
+}
+async function reqBuscar(){
+  const q = document.getElementById('rb-q').value.trim(), tipo = document.getElementById('rb-tipo').value,
+        estatus = document.getElementById('rb-st').value, job = document.getElementById('rb-job').value.trim();
+  const box = document.getElementById('rb-res');
+  box.innerHTML = '<div class="es"><div class="spinner"></div></div>';
+  try{
+    const d = await fetch('/api/requisiciones/buscar?'+new URLSearchParams({q, tipo, estatus, job})).then(r=>r.json());
+    if(d.error){ box.innerHTML = `<div class="es" style="color:var(--red)">${esc(d.error)}</div>`; return; }
+    _rbItems = d.items||[];
+    if(!_rbItems.length){ box.innerHTML = '<div class="es">Sin resultados.</div>'; return; }
+    const col = st => (REQ_STATUS_COLOR[st] || REQ_MANUF_COLOR[st] || ['var(--text)','transparent']);
+    const num = v => (Math.round((parseFloat(v)||0)*1000)/1000).toLocaleString('es-MX');
+    box.innerHTML = `<div style="font-size:11px;color:var(--muted);margin-bottom:6px">${d.total} resultado(s)${d.total>d.items.length?` · se muestran los primeros ${d.items.length}; afina la búsqueda`:''}</div>
+      <table style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead><tr style="font-size:10px;color:var(--muted);text-transform:uppercase;text-align:left;position:sticky;top:0;background:var(--card,#fff)">
+        <th>Job</th><th>BOM</th><th>No. parte</th><th>Marca</th><th>Descripción</th><th style="text-align:right">Pedido</th><th style="text-align:right">Pendiente</th>
+        <th>Estatus</th><th>OC / Reasig.</th><th>Solicitó</th><th>Fecha</th></tr></thead><tbody>${
+      _rbItems.map((x,i)=>{ const [fg,bg] = col(x.status);
+        return `<tr onclick="reqBuscarIr(${i})" style="cursor:pointer;border-top:1px solid var(--border)" onmouseover="this.style.background='rgba(37,99,235,.06)'" onmouseout="this.style.background=''">
+          <td style="white-space:nowrap"><b>${esc(x.job)}</b><div style="font-size:10px;color:var(--muted)">${esc(x.cliente||'')}</div></td>
+          <td style="font-size:11px">${esc(REQ_TIPO_LABELS[x.tipo]||x.tipo)}</td>
+          <td style="font-family:'DM Mono',monospace;color:var(--gold);white-space:nowrap">${esc(x.part_number||'')}</td>
+          <td style="font-size:11px">${esc(x.brand||'')}</td>
+          <td style="font-size:11px;color:var(--muted2)">${esc(x.description||'')}${x.material?` <span style="color:var(--muted)">· ${esc(x.material)}</span>`:''}</td>
+          <td style="text-align:right">${num(x.quantity)} ${esc(x.uom||'')}</td>
+          <td style="text-align:right;font-weight:700;color:${x.cantidad_pendiente>0?'var(--text)':'var(--muted)'}">${num(x.cantidad_pendiente)}</td>
+          <td><span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;color:${fg};background:${bg};white-space:nowrap">${esc(x.status||'')}</span></td>
+          <td style="font-size:11px;font-family:'DM Mono',monospace">${[...x.ocs, ...x.reasignaciones].map(esc).join('<br>')||'<span style="color:var(--muted)">—</span>'}</td>
+          <td style="font-size:11px">${esc(x.solicitante||'')}</td>
+          <td style="font-size:11px;white-space:nowrap">${esc(x.fecha||'')}</td></tr>`; }).join('')}</tbody></table>`;
+  }catch(e){ box.innerHTML = `<div class="es" style="color:var(--red)">Error: ${esc(String(e))}</div>`; }
+}
+async function reqBuscarIr(i){
+  const x = _rbItems[i]; if(!x) return;
+  const sel = document.getElementById('req-job-select');
+  if(![...sel.options].some(o=>o.value===x.job)){ toast(`El Job ${x.job} no está en la lista de Jobs disponibles`,'er'); return; }
+  if(!reqManufConfirmarSalida()) return;
+  closeMo('mo-req-buscar');
+  sel.value = x.job; reqCurrentJob = x.job;
+  document.getElementById('req-job-content').style.display='';
+  reqCurrentTipo = x.tipo;
+  const m = x.tipo==='manufactura';
+  document.getElementById('req-btns-compra').style.display = m ? 'none' : '';
+  document.getElementById('req-btns-manuf').style.display  = m ? '' : 'none';
+  document.querySelectorAll('#req-job-content .cl-toggle button').forEach(b=>b.classList.toggle('on', (b.getAttribute('onclick')||'').includes(`'${x.tipo}'`)));
+  document.getElementById('req-f-q').value = x.part_number || '';
+  document.getElementById('req-f-st').value = '';
+  reqBloqueoCargar();
+  await reqRenderTab();
+}
+function reqBuscarExcel(){
+  if(!_rbItems.length){ toast('Primero haz una búsqueda','er'); return; }
+  const q = v => `"${String(v??'').replace(/"/g,'""')}"`;
+  const filas = [['Job','Cliente','BOM','No. parte','Marca','Descripción','Material','Pedido','UoM','Comprado','Reasignado','Pendiente','Estatus','OC','Reasignaciones','Proveedor','Solicitó','Fecha','Notas'],
+    ..._rbItems.map(x=>[x.job,x.cliente,REQ_TIPO_LABELS[x.tipo]||x.tipo,x.part_number,x.brand,x.description,x.material,x.quantity,x.uom,x.cantidad_comprada,x.cantidad_reasignada,x.cantidad_pendiente,x.status,x.ocs.join(' '),x.reasignaciones.join(' '),x.vendor,x.solicitante,x.fecha,x.notas])];
+  const blob = new Blob(['\ufeff'+filas.map(f=>f.map(q).join(',')).join('\n')], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'busqueda_requisiciones.csv'; document.body.appendChild(a); a.click(); a.remove();
+}
+
 async function reqLoadJob(){
   if(!reqManufConfirmarSalida()){ document.getElementById('req-job-select').value = reqCurrentJob||''; return; }   // rev78
   const job = document.getElementById('req-job-select').value;
@@ -9267,8 +9367,10 @@ function reqRenderManuf(){
       style="width:${w};font-size:11px;padding:3px 5px;border:1px solid var(--border);border-radius:4px;background:transparent${tipo==='number'?';text-align:center':''}">`; };
   // rev179: versiones del BOM de Manufactura (igual que los BOM de compra)
   const cargaSelM = reqCargaSel(), FM = _reqCambios.filtro;
-  const visiblesM = reqItems.filter(it=>{ if(FM==='todos') return true; const ch = reqCambiosItem(it, cargaSelM); return FM==='cambios' ? ch.length>0 : ch.some(c=>c.accion===FM); });
-  if(!visiblesM.length){ tb.innerHTML = '<tr><td colspan="18"><div class="es">Ningún renglón con ese tipo de cambio en esta carga.</div></td></tr>'; reqManufBarra(); return; }
+  reqFiltroOpciones();
+  const visiblesM = reqItems.filter(it=>{ if(!reqFiltroOk(it)) return false; if(FM==='todos') return true; const ch = reqCambiosItem(it, cargaSelM); return FM==='cambios' ? ch.length>0 : ch.some(c=>c.accion===FM); });
+  reqFiltroInfo(visiblesM.length);
+  if(!visiblesM.length){ tb.innerHTML = `<tr><td colspan="18"><div class="es">${reqFiltroActivo()?'Ningún renglón coincide con el filtro.':'Ningún renglón con ese tipo de cambio en esta carga.'}</div></td></tr>`; reqManufBarra(); return; }
   tb.innerHTML = visiblesM.map((it)=>{ const idx = reqItems.indexOf(it);
     const [fg,bg] = REQ_MANUF_COLOR[it.status] || ['var(--text)','transparent'];
     const chM = reqCambiosItem(it, cargaSelM);
@@ -9421,12 +9523,15 @@ function reqRenderTable(){
   }
   document.getElementById('req-legend').innerHTML = REQ_STATUS_OPCIONES.map(st=>`<span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;color:${REQ_STATUS_COLOR[st][0]};background:${REQ_STATUS_COLOR[st][1]}">${st}</span>`).join('');
   const cargaSel = reqCargaSel(), F = _reqCambios.filtro;
+  reqFiltroOpciones();
   const visibles = reqItems.filter(it=>{
+    if(!reqFiltroOk(it)) return false;                                         // rev190
     if(F==='todos') return true;
     const ch = reqCambiosItem(it, cargaSel);
     return F==='cambios' ? ch.length>0 : ch.some(c=>c.accion===F);
   });
-  if(!visibles.length){ tb.innerHTML = '<tr><td colspan="15"><div class="es">Ningún renglón con ese tipo de cambio en esta carga.</div></td></tr>'; return; }
+  reqFiltroInfo(visibles.length);
+  if(!visibles.length){ tb.innerHTML = `<tr><td colspan="15"><div class="es">${reqFiltroActivo()?'Ningún renglón coincide con el filtro.':'Ningún renglón con ese tipo de cambio en esta carga.'}</div></td></tr>`; return; }
   const _fcorta = v => v ? new Date(String(v).slice(0,10)+'T12:00:00').toLocaleDateString('es-MX',{day:'2-digit',month:'short',year:'2-digit'}) : '<span style="color:var(--muted)">—</span>';
   tb.innerHTML = visibles.map(it=>{
     const [fg,bg] = REQ_STATUS_COLOR[it.status] || ['var(--text)','transparent'];

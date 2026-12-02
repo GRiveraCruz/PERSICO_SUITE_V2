@@ -4691,6 +4691,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
     <div class="bar-top">
       <h1>📋 Requisición de Compra</h1>
       <button class="btn-reload" onclick="reqDownloadTemplate()">Descargar Plantilla</button>
+      <button class="btn-reload" onclick="reqBuscarAbrir()" title="Busca una pieza o material en las requisiciones de todos los Jobs">🔎 Buscar piezas pedidas</button>
       <button class="btn-new" onclick="reqOpenUpload()">Subir Requisición de Compra</button>
     </div>
     <div style="padding:20px 24px">
@@ -4721,6 +4722,14 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
           <button class="btn-reload" onclick="reqOpenOP()" style="margin-left:6px;border-color:#1d4ed8;color:#1d4ed8">Generar Orden de Producción</button></span>
         </div>
 
+        <div id="req-filtro-bar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <input type="search" id="req-f-q" placeholder="🔎 Filtrar este BOM: no. de parte, descripción, marca, material, OC, nota…" oninput="reqFiltroCambio()"
+            style="flex:1;min-width:260px;max-width:520px;font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--inp)">
+          <select id="req-f-st" onchange="reqFiltroCambio()" style="font-size:12px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--inp)"></select>
+          <button class="btn-reload" onclick="reqFiltroLimpiar()" style="font-size:11px">Limpiar</button>
+          <span id="req-f-info" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+
         <div class="tw">
           <table>
             <thead id="req-thead"><tr>
@@ -4731,6 +4740,28 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
           </table>
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- rev190: Modal — buscar piezas / materiales pedidos en todas las requisiciones -->
+<div class="mo" id="mo-req-buscar">
+  <div class="md" style="max-width:1200px;width:96vw">
+    <div class="mh"><h2>🔎 Buscar piezas o materiales pedidos</h2><button class="px" onclick="closeMo('mo-req-buscar')">Cerrar</button></div>
+    <div class="mb2">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+        <div class="fi" style="flex:2;min-width:260px;margin:0"><label>Buscar</label>
+          <input type="search" id="rb-q" placeholder="No. de parte, descripción, marca, material, OC, proveedor…" onkeydown="if(event.key==='Enter')reqBuscar()"></div>
+        <div class="fi" style="min-width:150px;margin:0"><label>BOM</label>
+          <select id="rb-tipo"><option value="">Todos</option><option value="electrico">Eléctrico</option><option value="mecanico">Mecánico</option>
+            <option value="componentes_mayores">Comp. Mayores</option><option value="manufactura">Manufactura</option><option value="servicios_especializados">Serv. Especializados</option></select></div>
+        <div class="fi" style="min-width:170px;margin:0"><label>Estatus</label><select id="rb-st"></select></div>
+        <div class="fi" style="min-width:110px;margin:0"><label>Job</label><input id="rb-job" placeholder="Todos" onkeydown="if(event.key==='Enter')reqBuscar()"></div>
+        <button class="btn btn-p" onclick="reqBuscar()" style="height:34px">Buscar</button>
+        <button class="btn-reload" onclick="reqBuscarExcel()" style="height:34px" title="Descarga los resultados en CSV">⬇ CSV</button>
+      </div>
+      <div class="cl-hint" style="margin:8px 0">Varias palabras = deben aparecer todas (p. ej. <i>sensor omron</i>). Clic en un renglón para abrir su requisición.</div>
+      <div id="rb-res" style="max-height:62vh;overflow:auto"></div>
     </div>
   </div>
 </div>

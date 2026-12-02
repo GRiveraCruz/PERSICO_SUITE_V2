@@ -14272,6 +14272,67 @@ REQ_STATUS = ("Solicitado", "Comprado", "Cancelado", "Reasignado", "Homologado",
 def _req_gen_item_id():
     return "BOM-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
 
+# rev190: búsqueda de piezas / materiales pedidos en todas las requisiciones
+_REQ_BUSCA_CAMPOS = ("part_number", "brand", "description", "material", "acabado", "vendor", "notas", "grupo", "uom",
+                     "responsable", "created_by", "comprador", "rev_plano", "item_no", "tipo_pieza")
+
+def _req_texto_busqueda(it):
+    t = [str(it.get(k) or "") for k in _REQ_BUSCA_CAMPOS]
+    t += [str(c.get("po_number") or "") for c in it.get("compras") or []]
+    t += [str(r.get("order_number") or "") for r in it.get("reasignaciones") or []]
+    return " ".join(t).lower()
+
+@app.route("/api/requisiciones/buscar", methods=["GET"])
+def api_requisiciones_buscar():
+    if not can("view", "compras-requisicion"): return jsonify({"error": "Sin permiso"}), 403
+    if not _orm or not _orm.DB_ENABLED:
+        return jsonify({"error": "Este módulo requiere la base de datos — contacta a soporte."}), 400
+    q = str(request.args.get("q") or "").strip().lower()
+    tipo, estatus, job = request.args.get("tipo") or "", request.args.get("estatus") or "", str(request.args.get("job") or "").strip().upper()
+    palabras = [w for w in re.split(r"\s+", q) if w]
+    if not palabras and not estatus and not job: return jsonify({"error": "Escribe qué buscar (no. de parte, descripción, material, OC…) o elige un estatus"}), 400
+    if any(len(w) < 2 for w in palabras) and len(palabras) == 1: return jsonify({"error": "Escribe al menos 2 caracteres"}), 400
+    LIM = 500
+    try:
+        s = _orm.get_session()
+        try:
+            qq = s.query(_orm.RequisicionCompra)
+            if tipo: qq = qq.filter(_orm.RequisicionCompra.tipo == tipo)
+            if job: qq = qq.filter(_orm.RequisicionCompra.job == job)
+            if estatus == "pendiente": pass                                   # se filtra abajo por cantidad pendiente
+            elif estatus: qq = qq.filter(_orm.RequisicionCompra.status == estatus)
+            from sqlalchemy import cast as _cast, String as _Str
+            for w in palabras:                                                # prefiltro en la base (texto del renglón)
+                qq = qq.filter(_cast(_orm.RequisicionCompra.data, _Str).ilike(f"%{w}%"))
+            filas = qq.order_by(_orm.RequisicionCompra.id.desc()).limit(5000).all()
+            out, total = [], 0
+            for r in filas:
+                it = _req_con_pendiente(r.data)
+                txt = _req_texto_busqueda(it)
+                if not all(w in txt for w in palabras): continue
+                if estatus == "pendiente" and not (it["cantidad_pendiente"] > 0 and it.get("status") not in ("Cancelado", "Homologado")): continue
+                total += 1
+                if len(out) >= LIM: continue
+                out.append({"id": it.get("id"), "job": r.job, "tipo": r.tipo, "part_number": it.get("part_number"), "brand": it.get("brand"),
+                            "description": it.get("description"), "material": it.get("material"), "acabado": it.get("acabado"),
+                            "quantity": it.get("quantity"), "uom": it.get("uom"), "cantidad_pendiente": it["cantidad_pendiente"],
+                            "cantidad_comprada": it["cantidad_comprada"], "cantidad_reasignada": it["cantidad_reasignada"],
+                            "status": it.get("status"), "vendor": it.get("vendor"),
+                            "ocs": sorted({str(c.get("po_number")) for c in it.get("compras") or [] if c.get("po_number")}),
+                            "reasignaciones": sorted({str(x.get("order_number")) for x in it.get("reasignaciones") or [] if x.get("order_number")}),
+                            "solicitante": it.get("created_by"), "fecha": str(it.get("created_at") or it.get("fecha_liberacion") or "")[:10],
+                            "notas": it.get("notas")})
+        finally:
+            s.close()
+        jobs = {}
+        for jn in {x["job"] for x in out}:
+            try: jobs[jn] = (read_meta(jn) or {}).get("customer") or ""
+            except Exception: jobs[jn] = ""
+        for x in out: x["cliente"] = jobs.get(x["job"], "")
+        return jsonify({"items": out, "total": total, "limite": LIM})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 @app.route("/api/requisiciones/<job>", methods=["GET"])
 def api_requisiciones_list(job):
     if not can("view", "compras-requisicion"): return jsonify({"error": "Sin permiso"}), 403
