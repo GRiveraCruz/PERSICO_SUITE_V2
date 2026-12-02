@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Persico · Portal de firmas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;800&family=DM+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--red:#c8102e;--red2:#a50d26;--ink:#1a1a2e;--muted:#6b7280;--line:#e5e7eb;--bg:#f4f4f6;--card:#fff;--green:#15803d;--amber:#b45309;--blue:#1d4ed8}
+*{box-sizing:border-box} body{margin:0;font-family:'DM Sans',Arial,sans-serif;background:var(--bg);color:var(--ink);font-size:14px}
+button{font-family:inherit;cursor:pointer} input,select,textarea{font-family:inherit;font-size:14px;width:100%;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(200,16,46,.25);border-color:var(--red)}
+label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:10px 0 4px}
+.btn{border:1px solid #d1d5db;background:#fff;border-radius:8px;padding:9px 16px;font-weight:600;font-size:13px}
+.btn:hover{border-color:var(--ink)} .btn-p{background:var(--red);border-color:var(--red);color:#fff} .btn-p:hover{background:var(--red2)}
+.btn-ok{background:var(--green);border-color:var(--green);color:#fff} .btn-no{background:#fff;border-color:var(--red);color:var(--red)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+header.top{background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:18px;padding:0 22px;height:60px;position:sticky;top:0;z-index:10}
+header.top img{height:24px} .brand{font-weight:800;letter-spacing:.02em} .brand span{color:var(--red)}
+nav{display:flex;gap:2px;flex:1;overflow-x:auto} nav button{border:none;background:none;padding:20px 14px;font-weight:600;color:var(--muted);border-bottom:3px solid transparent;white-space:nowrap}
+nav button.on{color:var(--ink);border-bottom-color:var(--red)} .badge{background:var(--red);color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;margin-left:4px}
+.who{font-size:12px;color:var(--muted);text-align:right;white-space:nowrap} .who b{color:var(--ink)}
+main{max-width:1180px;margin:0 auto;padding:22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+h2{font-size:18px;margin:0 0 4px} .sub{color:var(--muted);font-size:13px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px} .grid3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:0 12px}
+table{width:100%;border-collapse:collapse} th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);text-align:left;padding:8px;border-bottom:2px solid var(--line)}
+td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle} tr.click:hover td{background:#fafafa;cursor:pointer}
+.r{text-align:right} .mono{font-family:'DM Mono',monospace}
+.st{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700}
+.st-Pendiente{background:#fef3c7;color:var(--amber)} .st-Autorizada{background:#dcfce7;color:var(--green)} .st-Rechazada{background:#fee2e2;color:var(--red)} .st-Cancelada{background:#f1f5f9;color:#64748b}
+.chip{display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;margin:1px 2px 1px 0;background:#f1f5f9}
+.chip.ok{background:#dcfce7;color:var(--green)} .chip.no{background:#fee2e2;color:var(--red)}
+.bal{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px} .bal>div{border:1px solid var(--line);border-radius:10px;padding:10px}
+.bal small{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em} .bal b{font-size:17px}
+.impacto{margin-top:10px;padding:12px;border-radius:10px;display:flex;gap:20px;flex-wrap:wrap;align-items:center}
+.login{max-width:380px;margin:9vh auto;background:#fff;border:1px solid var(--line);border-radius:14px;padding:28px}
+.err{color:var(--red);font-size:13px;margin-top:8px;min-height:18px}
+.mo{position:fixed;inset:0;background:rgba(15,23,42,.5);display:none;align-items:flex-start;justify-content:center;z-index:50;overflow:auto;padding:30px 12px}
+.mo.on{display:flex} .md{background:#fff;border-radius:14px;width:100%;max-width:980px;padding:22px;position:relative}
+.x{position:absolute;right:14px;top:12px;border:none;background:none;font-size:20px}
+.fila{display:flex;gap:8px;align-items:center} .vac{color:var(--muted);text-align:center;padding:28px}
+.firmabox{border:2px solid var(--ink);border-radius:12px;padding:16px;margin-top:14px;background:#fffdf7}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:11px 18px;border-radius:10px;font-size:13px;z-index:99;display:none;max-width:90vw}
+.toast.er{background:var(--red)}
+@media(max-width:760px){.grid2,.grid3,.bal{grid-template-columns:1fr} .who{display:none} main{padding:12px}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toast" id="toast"></div>
+
+<div class="mo" id="mo"><div class="md"><button class="x" onclick="cerrarMo()">✕</button><div id="mo-body"></div></div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd = v => v==null||v==='' ? '—' : '$' + Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fdt = v => v ? String(v).replace('T',' ').slice(0,16) : '';
+let YO = null, VISTA = 'pendientes', SOLS = [], FIRMANTES = [], JOBS = [];
+
+function toast(t, er){ const e=$('#toast'); e.textContent=t; e.className='toast'+(er?' er':''); e.style.display='block'; clearTimeout(e._t); e._t=setTimeout(()=>e.style.display='none', er?7000:4000); }
+async function api(m, url, body, multipart){
+  const o = {method:m, headers:{'X-Firmas':'1'}, credentials:'same-origin'};
+  if(body && !multipart){ o.headers['Content-Type']='application/json'; o.body=JSON.stringify(body); }
+  if(multipart) o.body = body;
+  const r = await fetch('/firmas/api'+url, o);
+  let d = {}; try{ d = await r.json(); }catch(e){ d = {error:'Respuesta inválida del servidor ('+r.status+')'}; }
+  if(r.status===401 && d.login){ YO=null; pintarLogin(d.error); throw new Error(d.error); }
+  return d;
+}
+function cerrarMo(){ $('#mo').classList.remove('on'); }
+function abrirMo(html){ $('#mo-body').innerHTML = html; $('#mo').classList.add('on'); window.scrollTo(0,0); }
+
+// ── Inicio / login ──
+async function iniciar(){
+  const d = await (await fetch('/firmas/api/estado',{credentials:'same-origin'})).json();
+  if(d.usuario){ YO = d.usuario; VISTA = YO.rol==='Solicitante' ? 'registro' : 'pendientes'; pintarApp(); return; }
+  if(d.sin_usuarios) return pintarConfigurar(d.puede_configurar);
+  pintarLogin();
+}
+function pintarLogin(msg){
+  $('#app').innerHTML = `<div class="login">
+    <img src="/static/persico_logo.webp" style="height:28px" onerror="this.remove()">
+    <h2 style="margin-top:14px">Portal de firmas</h2><div class="sub">Autorización de cotizaciones</div>
+    <form onsubmit="event.preventDefault();login()">
+      <label>Usuario</label><input id="lu" autocomplete="username" autofocus>
+      <label>Contraseña</label><input id="lp" type="password" autocomplete="current-password">
+      <div class="err" id="lerr">${esc(msg||'')}</div>
+      <button class="btn btn-p" style="width:100%;margin-top:6px">Entrar</button></form></div>`;
+}
+async function login(){
+  const r = await fetch('/firmas/api/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Firmas':'1'},body:JSON.stringify({usuario:$('#lu').value.trim(), password:$('#lp').value})});
+  const d = await r.json();
+  if(d.error){ $('#lerr').textContent = d.error; $('#lp').value=''; return; }
+  iniciar();
+}
+function pintarConfigurar(puede){
+  $('#app').innerHTML = `<div class="login"><h2>Configurar el portal</h2>
+    ${puede ? `<div class="sub">Crea el primer usuario Administrador del portal. Después podrás dar de alta a solicitantes y firmantes.</div>
+      <label>Usuario</label><input id="cu"><label>Nombre</label><input id="cn"><label>Correo</label><input id="ce">
+      <label>Contraseña (mín. 8, letras y números)</label><input id="cp" type="password">
+      <div class="err" id="cerr"></div><button class="btn btn-p" style="width:100%" onclick="configurar()">Crear administrador</button>`
+    : `<div class="sub" style="margin-top:8px">El portal aún no tiene usuarios. Un administrador de Persico Suite debe iniciar sesión en la Suite y abrir esta página para crear el primer usuario (o definir las variables <code>FIRMAS_ADMIN_USER</code> y <code>FIRMAS_ADMIN_PASSWORD</code> en el servidor).</div>`}</div>`;
+}
+async function configurar(){
+  const d = await api('POST','/configurar',{usuario:$('#cu').value.trim(), nombre:$('#cn').value.trim(), email:$('#ce').value.trim(), password:$('#cp').value});
+  if(d.error){ $('#cerr').textContent = d.error; return; }
+  toast('Administrador creado. Inicia sesión.'); pintarLogin();
+}
+async function logout(){ await api('POST','/logout',{}); YO=null; pintarLogin(); }
+
+// ── App ──
+function tabs(){
+  const t = [];
+  if(YO.rol!=='Solicitante') t.push(['pendientes','Por firmar']);
+  if(YO.rol!=='Firmante') t.push(['nueva','Nueva solicitud']);
+  t.push(['registro','Registro de cotizaciones']);
+  if(YO.rol==='Administrador') t.push(['usuarios','Usuarios']);
+  t.push(['cuenta','Mi cuenta']);
+  return t;
+}
+async function pintarApp(){
+  $('#app').innerHTML = `<header class="top"><img src="/static/persico_logo.webp" onerror="this.remove()"><div class="brand">Portal de <span>firmas</span></div>
+    <nav id="nav"></nav><div class="who"><b>${esc(YO.nombre||YO.usuario)}</b><br>${esc(YO.rol)}</div><button class="btn" onclick="logout()">Salir</button></header><main id="main"></main>`;
+  await cargarSols(); ir(VISTA);
+}
+async function cargarSols(){ const d = await api('GET','/solicitudes'); SOLS = d.solicitudes||[]; }
+function pintarNav(){
+  const n = SOLS.filter(s=>s.mi_turno).length;
+  $('#nav').innerHTML = tabs().map(([k,t])=>`<button class="${k===VISTA?'on':''}" onclick="ir('${k}')">${t}${k==='pendientes'&&n?`<span class="badge">${n}</span>`:''}</button>`).join('');
+}
+async function ir(v){ VISTA=v; pintarNav(); ({pendientes:vPendientes, nueva:vNueva, registro:vRegistro, usuarios:vUsuarios, cuenta:vCuenta})[v](); }
+
+function filaSol(s){
+  const firm = s.firmantes.map(f=>`<span class="chip ${f.decision==='Autorizada'?'ok':f.decision==='Rechazada'?'no':''}" title="${esc(f.decision||'Pendiente')}">${f.decision==='Autorizada'?'✓':f.decision==='Rechazada'?'✕':'○'} ${esc(f.nombre)}</span>`).join('');
+  return `<tr class="click" onclick="verSol('${s.id}')"><td class="mono">${esc(s.id)}</td><td>${fdt(s.creado).slice(0,10)}</td><td class="mono">${esc(s.job)}<div class="sub" style="font-size:11px">${esc(s.cliente||'')}</div></td>
+    <td class="mono">${esc(s.folio_cotizacion||'—')}</td>
+    <td>${esc(s.proveedor||'')}<div class="sub" style="font-size:11px">${esc(s.concepto||'')}</div></td>
+    <td class="r">${usd(s.monto)} <span class="sub" style="font-size:11px">${s.moneda}</span>${s.moneda==='MXN'?`<div class="sub" style="font-size:11px">${usd(s.monto_usd)} USD</div>`:''}</td>
+    <td>${firm}</td><td><span class="st st-${s.estatus}">${s.estatus}</span>${s.mi_turno?'<div style="font-size:11px;color:var(--red);font-weight:700;margin-top:2px">Tu firma</div>':''}</td></tr>`;
+}
+const CAB = '<tr><th>Folio</th><th>Fecha</th><th>Job</th><th>Folio oferta</th><th>Proveedor / concepto</th><th class="r">Valor</th><th>Firmantes</th><th>Estatus</th></tr>';
+
+function vPendientes(){
+  const L = SOLS.filter(s=>s.mi_turno);
+  $('#main').innerHTML = `<div class="card"><h2>Solicitudes por firmar</h2><div class="sub">Abre una solicitud para revisar la cotización y el balance del Job, y autorízala o recházala con tu contraseña.</div>
+    <table style="margin-top:12px">${CAB}${L.map(filaSol).join('') || '<tr><td colspan="8" class="vac">No tienes solicitudes pendientes de firma. 👍</td></tr>'}</table></div>`;
+}
+
+function vRegistro(){
+  $('#main').innerHTML = `<div class="card"><div class="fila" style="justify-content:space-between;flex-wrap:wrap;gap:10px"><div><h2>Registro de cotizaciones</h2>
+      <div class="sub">${YO.rol==='Administrador'?'Todas las cotizaciones subidas al portal.':'Las cotizaciones que subiste o en las que eres firmante.'}</div></div>
+      <a class="btn" href="/firmas/api/registro.csv" style="text-decoration:none;color:inherit">⬇ Exportar CSV</a></div>
+    <div class="grid3" style="margin-top:8px"><div><label>Buscar</label><input id="rq" placeholder="Folio, folio de oferta, Job, proveedor, concepto…" oninput="filtrarReg()"></div>
+      <div><label>Estatus</label><select id="rs" onchange="filtrarReg()"><option value="">Todos</option><option>Pendiente</option><option>Autorizada</option><option>Rechazada</option><option>Cancelada</option></select></div>
+      <div><label>Job</label><select id="rj" onchange="filtrarReg()"><option value="">Todos</option>${[...new Set(SOLS.map(s=>s.job))].sort().map(j=>`<option>${esc(j)}</option>`).join('')}</select></div></div>
+    <table style="margin-top:12px">${CAB}<tbody id="rtb"></tbody></table><div class="sub" id="rtot" style="margin-top:8px"></div></div>`;
+  filtrarReg();
+}
+function filtrarReg(){
+  const q = ($('#rq').value||'').toLowerCase(), st = $('#rs').value, jb = $('#rj').value;
+  const L = SOLS.filter(s=>(!st||s.estatus===st) && (!jb||s.job===jb) && (!q || [s.id,s.job,s.cliente,s.proveedor,s.concepto,s.folio_cotizacion,s.creado_por_nombre].join(' ').toLowerCase().includes(q)));
+  $('#rtb').innerHTML = L.map(filaSol).join('') || '<tr><td colspan="8" class="vac">Sin cotizaciones.</td></tr>';
+  $('#rtot').textContent = `${L.length} cotización(es) · ${usd(L.reduce((a,s)=>a+(+s.monto_usd||0),0))} USD · autorizadas: ${usd(L.filter(s=>s.estatus==='Autorizada').reduce((a,s)=>a+(+s.monto_usd||0),0))} USD`;
+}
+
+// ── Balance comercial ──
+function balanceHTML(b, montoUsd){
+  if(!b || b.error) return `<div class="sub" style="color:var(--red)">${esc((b&&b.error)||'Sin balance')}</div>`;
+  const t = b.target_compras, ah = b.ahorro, des = (ah!=null && montoUsd) ? ah - montoUsd : null;
+  const pct = v => t ? (v/t*100).toFixed(1)+'%' : '';
+  const p = b.portal||{}, col = ['#2569a0','#d97706','#7c3aed','#0d9488'];
+  const rub = b.rubros||[], tot = rub.reduce((a,r)=>a+(+r.disponible||0),0);
+  if(t==null) return `<div style="margin-top:8px;padding:10px;border-radius:10px;background:#fef3c7;color:var(--amber)">⚠ El Job no tiene Target Compras en Configurar Proyecto ▸ Presupuesto. Compras registradas: <b>${usd(b.compras)}</b> (${b.n_oc||0} OC).</div>`;
+  return `<div class="bal" style="grid-template-columns:repeat(3,1fr)">
+      <div style="background:#e8f0f8"><small>Target compras</small><b>${usd(t)}</b>${b.ptsv?`<div class="sub" style="font-size:11px">${esc(b.ptsv)}</div>`:''}</div>
+      <div><small>Purchase orders</small><b>${usd(b.compras)}</b><div class="sub" style="font-size:11px">${b.n_oc||0} OC(s)</div></div>
+      <div style="background:${(ah||0)<0?'#fee2e2':'#ecfdf5'}"><small>Ahorro comercial</small><b style="color:${(ah||0)<0?'var(--red)':'var(--green)'}">${usd(ah)}</b>
+        <div class="sub" style="font-size:11px">${(ah||0)<0?'▼ Excedió el target':'▲ Dentro del target'}${b.ahorro_pct!=null?' · '+b.ahorro_pct+'%':''}</div></div></div>
+    ${tot?`<div style="margin-top:10px"><div class="sub" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--red)">Composición del target compras</div>
+      <div style="display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0">${rub.map((r,i)=>r.disponible?`<div title="${esc(r.rubro)}" style="width:${r.disponible/tot*100}%;background:${col[i]}"></div>`:'').join('')}</div>
+      <table style="font-size:13px">${rub.map((r,i)=>`<tr><td style="padding:4px 6px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${col[i]};margin-right:6px"></span>${esc(r.rubro)}</td>
+        <td class="r mono" style="padding:4px 6px">${usd(r.disponible)}</td><td class="r sub" style="padding:4px 6px">${Math.round((r.disponible||0)/tot*100)} %</td></tr>`).join('')}</table></div>`:''}
+    <div class="sub" style="margin-top:6px;font-size:12px">${p.n_pendientes||p.n_autorizadas?`En este portal: ${p.n_autorizadas||0} autorizada(s) por ${usd(p.autorizadas_usd)} · ${p.n_pendientes||0} pendiente(s) por ${usd(p.pendientes_usd)} (pueden no estar aún en compras) · `:''}<i>al ${fdt(b.fecha)}</i></div>
+    ${montoUsd ? `<div class="impacto" style="background:${des<0?'#fee2e2':'#ecfdf5'}">
+      <div><small class="sub">Esta cotización</small><br><b>${usd(montoUsd)} USD</b></div><div style="font-size:20px">→</div>
+      <div><small class="sub">Ahorro comercial después</small><br><b style="font-size:18px;color:${des<0?'var(--red)':'var(--green)'}">${usd(des)}</b> <span class="sub">${des!=null?pct(des):''}</span></div>
+      ${des<0?'<div style="color:var(--red);font-weight:700">⚠ Las compras excederían el Target Compras</div>':''}</div>` : ''}`;
+}
+
+// ── Nueva solicitud ──
+let NV = {ajustes:[], bal:null, tc:null};
+async function vNueva(){
+  NV = {ajustes:[], bal:null, tc:null};
+  $('#main').innerHTML = `<div class="card"><h2>Nueva solicitud de firma</h2><div class="sub">1 · Documento → 2 · Job → 3 · Valor y ajustes → 4 · Firmantes → Enviar</div></div>
+   <div class="card"><b>1 · Cotización</b><label>Archivo (PDF, Word, Excel o imagen · máx. 15 MB)</label><input type="file" id="nf" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg">
+     <div class="grid3"><div><label>Proveedor</label><input id="npr"></div><div><label>Folio de la oferta</label><input id="nfo"></div><div><label>Concepto</label><input id="nco" placeholder="Ej. Maquinado de placas"></div></div></div>
+   <div class="card"><b>2 · Job (WIP)</b><label>Job</label><select id="nj" onchange="nvJob()"><option value="">Cargando…</option></select><div id="nbal" class="sub" style="margin-top:8px">Selecciona el Job para ver su resultado comercial (Target Compras).</div></div>
+   <div class="card"><b>3 · Valor de la cotización</b>
+     <div class="grid3"><div><label>Valor (subtotal sin IVA)</label><input id="nm" type="number" min="0" step="0.01" oninput="nvImpacto()"></div>
+       <div><label>Moneda</label><select id="nmo" onchange="nvImpacto()"><option>USD</option><option>MXN</option></select></div>
+       <div id="ntcbox" style="display:none"><label>Tipo de cambio</label><input id="ntc" type="number" step="0.0001" oninput="nvImpacto()"></div></div>
+     <label>Notas para los firmantes</label><textarea id="nno" rows="3" placeholder="Justificación, alcance, comparativo de proveedores…"></textarea>
+     <div class="fila" style="justify-content:space-between;margin-top:12px"><b style="font-size:13px">Ajustes a la cotización (ítems a omitir, seleccionar o cambiar de cantidad)</b><button class="btn" onclick="nvAj()">＋ Ajuste</button></div>
+     <table style="margin-top:6px"><thead><tr><th>Acción</th><th>Ítem / partida</th><th>Cant. actual</th><th>Cant. nueva</th><th>Nota</th><th></th></tr></thead><tbody id="naj"></tbody></table></div>
+   <div class="card"><b>4 · Firmantes</b><div class="sub">Deben autorizar todos los seleccionados (en cualquier orden). Un rechazo cierra la solicitud.</div><div id="nfi" style="margin-top:8px">Cargando…</div></div>
+   <div class="card fila" style="justify-content:flex-end"><div class="err" id="nerr" style="flex:1"></div><button class="btn btn-p" id="nbtn" onclick="nvEnviar()">Enviar solicitud de firma</button></div>`;
+  const [j, u, tc] = await Promise.all([api('GET','/jobs'), api('GET','/usuarios'), api('GET','/tipo-cambio')]);
+  JOBS = j.jobs||[]; FIRMANTES = (u.usuarios||[]).filter(x=>x.activo!==false && ['Firmante','Administrador'].includes(x.rol)); NV.tc = tc.tipo_cambio;
+  $('#nj').innerHTML = '<option value="">— Elige el Job —</option>' + JOBS.map(x=>`<option value="${esc(x.job)}">${esc(x.job)} — ${esc(x.cliente)} ${x.descripcion?'· '+esc(x.descripcion).slice(0,50):''}</option>`).join('');
+  $('#nfi').innerHTML = FIRMANTES.map(x=>`<label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink);font-weight:500;margin:6px 0">
+     <input type="checkbox" class="nfc" value="${esc(x.usuario)}" style="width:auto"> ${esc(x.nombre||x.usuario)} <span class="sub">${esc(x.puesto||'')} · ${esc(x.rol)}</span></label>`).join('') || '<div class="err">No hay usuarios Firmante activos. Pide al Administrador que los dé de alta.</div>';
+  if(NV.tc) $('#ntc').value = Number(NV.tc).toFixed(4);
+  nvAjRender();
+}
+async function nvJob(){
+  const j = $('#nj').value; NV.bal = null;
+  if(!j){ $('#nbal').innerHTML = 'Selecciona el Job para ver su resultado comercial (Target Compras).'; return; }
+  $('#nbal').textContent = 'Calculando balance…';
+  NV.bal = await api('GET','/balance/'+encodeURIComponent(j)); nvImpacto();
+}
+function nvMontoUsd(){
+  const v = parseFloat($('#nm').value)||0, mxn = $('#nmo').value==='MXN', tc = parseFloat($('#ntc').value)||0;
+  $('#ntcbox').style.display = mxn ? '' : 'none';
+  return !v ? 0 : (mxn ? (tc>1 ? v/tc : 0) : v);
+}
+function nvImpacto(){ const u = nvMontoUsd(); if(NV.bal) $('#nbal').innerHTML = balanceHTML(NV.bal, u); }
+const ACC = [['omitir','Omitir ítem'],['seleccionar','Seleccionar opción'],['aumentar','Aumentar cantidad'],['reducir','Reducir cantidad'],['otro','Otro']];
+function nvAj(){ NV.ajustes.push({accion:'omitir', item:'', cantidad_actual:'', cantidad_nueva:'', nota:''}); nvAjRender(); }
+function nvAjRender(){
+  $('#naj').innerHTML = NV.ajustes.map((a,i)=>`<tr>
+    <td style="width:170px"><select onchange="NV.ajustes[${i}].accion=this.value;nvAjRender()">${ACC.map(([k,t])=>`<option value="${k}" ${a.accion===k?'selected':''}>${t}</option>`).join('')}</select></td>
+    <td><input value="${esc(a.item)}" oninput="NV.ajustes[${i}].item=this.value" placeholder="Partida o descripción"></td>
+    <td style="width:95px"><input type="number" value="${esc(a.cantidad_actual)}" oninput="NV.ajustes[${i}].cantidad_actual=this.value" ${['aumentar','reducir'].includes(a.accion)?'':'disabled'}></td>
+    <td style="width:95px"><input type="number" value="${esc(a.cantidad_nueva)}" oninput="NV.ajustes[${i}].cantidad_nueva=this.value" ${['aumentar','reducir'].includes(a.accion)?'':'disabled'}></td>
+    <td><input value="${esc(a.nota)}" oninput="NV.ajustes[${i}].nota=this.value"></td>
+    <td style="width:36px"><button class="btn" style="padding:6px 9px" onclick="NV.ajustes.splice(${i},1);nvAjRender()">✕</button></td></tr>`).join('')
+    || '<tr><td colspan="6" class="sub" style="padding:10px">Sin ajustes: se autoriza la cotización tal como viene.</td></tr>';
+}
+async function nvEnviar(){
+  const err = m => { $('#nerr').textContent = m; return false; };
+  const f = $('#nf').files[0]; if(!f) return err('Adjunta la cotización');
+  if(f.size > 15*1024*1024) return err('El archivo pasa de 15 MB');
+  const job = $('#nj').value; if(!job) return err('Elige el Job');
+  const monto = parseFloat($('#nm').value)||0; if(monto<=0) return err('Captura el valor de la cotización');
+  if($('#nmo').value==='MXN' && !(parseFloat($('#ntc').value)>1)) return err('Captura el tipo de cambio');
+  const firmantes = [...document.querySelectorAll('.nfc:checked')].map(c=>c.value); if(!firmantes.length) return err('Selecciona al menos un firmante');
+  for(const a of NV.ajustes){ if(!a.item.trim()) return err('Cada ajuste necesita el ítem'); if(['aumentar','reducir'].includes(a.accion) && a.cantidad_nueva==='') return err(`Indica la nueva cantidad de «${a.item}»`); }
+  err('');
+  if(!confirm(`¿Enviar la solicitud de firma por ${usd(monto)} ${$('#nmo').value} del Job ${job} a ${firmantes.length} firmante(s)?`)) return;
+  const fd = new FormData(); fd.append('archivo', f);
+  fd.append('datos', JSON.stringify({job, monto, moneda:$('#nmo').value, tipo_cambio:$('#ntc').value, proveedor:$('#npr').value, folio_cotizacion:$('#nfo').value,
+    concepto:$('#nco').value, notas:$('#nno').value, ajustes:NV.ajustes, firmantes}));
+  const b = $('#nbtn'); b.disabled = true; b.textContent = 'Enviando…';
+  try{ const d = await api('POST','/solicitudes', fd, true); if(d.error) return err(d.error);
+    toast(`Solicitud ${d.id} enviada a firma`); await cargarSols(); ir('registro'); }
+  finally{ b.disabled = false; b.textContent = 'Enviar solicitud de firma'; }
+}
+
+// ── Detalle y firma ──
+async function verSol(id){
+  const s = await api('GET','/solicitudes/'+id); if(s.error) return toast(s.error, true);
+  const esPdf = /\.pdf$/i.test(s.archivo.nombre), esImg = /\.(png|jpe?g)$/i.test(s.archivo.nombre);
+  const url = `/firmas/api/solicitudes/${id}/archivo`;
+  const firm = s.firmantes.map(f=>`<tr><td><b>${esc(f.nombre)}</b><div class="sub" style="font-size:11px">${esc(f.puesto||'')}</div></td>
+     <td><span class="st st-${f.decision||'Pendiente'}">${f.decision||'Pendiente'}</span></td><td>${fdt(f.fecha)}</td><td>${esc(f.nota||'')}</td>
+     <td class="mono" style="font-size:10px;color:var(--muted)" title="${esc(f.huella||'')}">${f.huella?f.huella.slice(0,16)+'…':''}</td></tr>`).join('');
+  abrirMo(`<div class="fila" style="gap:12px;flex-wrap:wrap"><h2 class="mono">${esc(s.id)}</h2><span class="st st-${s.estatus}">${s.estatus}</span>
+      <div style="flex:1"></div><a class="btn" href="/firmas/api/solicitudes/${id}/hoja" target="_blank" style="text-decoration:none;color:inherit">🖨 Hoja de autorización (PDF)</a></div>
+    <div class="sub">Solicitó ${esc(s.creado_por_nombre||s.creado_por)} · ${fdt(s.creado)}</div>
+    <div class="grid2" style="margin-top:12px">
+      <div><label>Job</label><b class="mono">${esc(s.job)}</b> · ${esc(s.cliente||'')}<div class="sub">${esc(s.job_descripcion||'')}</div>
+        <label>Proveedor · folio de la oferta</label>${esc(s.proveedor||'—')} · ${esc(s.folio_cotizacion||'—')}
+        <label>Concepto</label>${esc(s.concepto||'—')}
+        <label>Valor</label><b style="font-size:20px">${usd(s.monto)} ${s.moneda}</b>${s.moneda==='MXN'?` <span class="sub">TC ${Number(s.tipo_cambio).toFixed(4)} = ${usd(s.monto_usd)} USD</span>`:''}
+        ${s.notas?`<label>Notas</label><div style="white-space:pre-wrap">${esc(s.notas)}</div>`:''}</div>
+      <div><label>Documento</label><a href="${url}" target="_blank">📄 ${esc(s.archivo.nombre)}</a> <span class="sub">(${(s.archivo.bytes/1024).toFixed(0)} KB)</span>
+        ${esPdf?`<iframe src="${url}" style="width:100%;height:320px;border:1px solid var(--line);border-radius:8px;margin-top:6px"></iframe>`:esImg?`<img src="${url}" style="max-width:100%;max-height:320px;margin-top:6px;border-radius:8px">`:''}</div></div>
+    ${(s.ajustes||[]).length?`<label>Ajustes a la cotización</label><table><tr><th>Acción</th><th>Ítem</th><th class="r">Cant. actual</th><th class="r">Cant. nueva</th><th>Nota</th></tr>
+      ${s.ajustes.map(a=>`<tr><td><b>${esc(a.accion_txt)}</b></td><td>${esc(a.item)}</td><td class="r">${esc(a.cantidad_actual??'')}</td><td class="r">${esc(a.cantidad_nueva??'')}</td><td>${esc(a.nota)}</td></tr>`).join('')}</table>`:''}
+    <label>Resultado comercial del Job al crear la solicitud</label>${balanceHTML(s.balance, s.monto_usd)}
+    <div id="balvivo" style="margin-top:6px"><button class="btn" style="font-size:12px;padding:5px 10px" onclick="balVivo('${esc(s.job)}', ${s.monto_usd})">↻ Ver resultado actualizado</button></div>
+    <label>Firmas</label><table><tr><th>Firmante</th><th>Decisión</th><th>Fecha</th><th>Nota</th><th>Firma electrónica</th></tr>${firm}</table>
+    ${s.mi_turno?`<div class="firmabox"><b style="font-size:15px">✍ Tu firma</b><div class="sub">Confirma con tu contraseña. Para rechazar, la nota con la causa es obligatoria.</div>
+      <label>Nota (obligatoria si rechazas)</label><textarea id="fnota" rows="2"></textarea>
+      <label>Tu contraseña</label><input id="fpw" type="password" autocomplete="current-password" style="max-width:320px">
+      <div class="err" id="ferr"></div>
+      <div class="fila" style="gap:10px"><button class="btn btn-ok" onclick="firmar('${id}','Autorizada')">✓ Autorizar</button><button class="btn btn-no" onclick="firmar('${id}','Rechazada')">✕ Rechazar</button></div></div>`:''}
+    <label>Notas adicionales</label>${(s.notas_adicionales||[]).map(n=>`<div style="margin:4px 0">• <b>${esc(n.nombre||n.usuario)}</b> <span class="sub">${fdt(n.fecha)}</span>: ${esc(n.nota)}</div>`).join('')||'<div class="sub">Sin notas.</div>'}
+    <div class="fila" style="margin-top:6px"><input id="nad" placeholder="Agregar una nota a la solicitud…"><button class="btn" onclick="agregarNota('${id}')">Agregar</button></div>
+    <details style="margin-top:12px"><summary class="sub" style="cursor:pointer">Bitácora</summary>${(s.bitacora||[]).map(b=>`<div class="sub" style="font-size:12px">${fdt(b.fecha)} · ${esc(b.usuario)} · <b>${esc(b.evento)}</b> ${esc(b.detalle||'')}</div>`).join('')}</details>
+    ${s.puede_cancelar?`<div style="margin-top:14px;text-align:right"><button class="btn btn-no" onclick="cancelarSol('${id}')">Cancelar solicitud</button></div>`:''}`);
+}
+async function balVivo(job, monto){ $('#balvivo').textContent = 'Calculando…'; const b = await api('GET','/balance/'+encodeURIComponent(job)); $('#balvivo').innerHTML = '<div class="sub"><b>Resultado actualizado</b></div>' + balanceHTML(b, monto); }
+async function firmar(id, dec){
+  const nota = $('#fnota').value.trim(), pw = $('#fpw').value;
+  if(dec==='Rechazada' && nota.length<5){ $('#ferr').textContent = 'Escribe la causa del rechazo'; return; }
+  if(!pw){ $('#ferr').textContent = 'Escribe tu contraseña para firmar'; return; }
+  if(!confirm(dec==='Autorizada' ? '¿Autorizar esta cotización con tu firma?' : '¿Rechazar esta cotización? La solicitud se cerrará.')) return;
+  const d = await api('POST',`/solicitudes/${id}/firmar`,{decision:dec, nota, password:pw});
+  if(d.error){ $('#ferr').textContent = d.error; $('#fpw').value=''; return; }
+  toast(dec==='Autorizada' ? (d.estatus==='Autorizada' ? 'Firmaste. La cotización quedó AUTORIZADA.' : 'Firmaste. Faltan otros firmantes.') : 'Rechazaste la solicitud.');
+  await cargarSols(); pintarNav(); verSol(id); if(VISTA!=='usuarios'&&VISTA!=='cuenta'&&VISTA!=='nueva') ir(VISTA);
+}
+async function agregarNota(id){ const t = $('#nad').value.trim(); if(!t) return; const d = await api('POST',`/solicitudes/${id}/nota`,{nota:t}); if(d.error) return toast(d.error,true); verSol(id); }
+async function cancelarSol(id){ const m = prompt('Motivo de la cancelación:'); if(!m) return; const d = await api('POST',`/solicitudes/${id}/cancelar`,{motivo:m}); if(d.error) return toast(d.error,true); toast('Solicitud cancelada'); await cargarSols(); cerrarMo(); ir(VISTA); }
+
+// ── Usuarios ──
+async function vUsuarios(){
+  const d = await api('GET','/usuarios');
+  $('#main').innerHTML = `<div class="card"><div class="fila" style="justify-content:space-between"><div><h2>Usuarios del portal</h2>
+      <div class="sub">Administrador: todo · Solicitante: sube cotizaciones y pide firmas · Firmante: revisa, firma y agrega notas.</div></div><button class="btn btn-p" onclick="formUsuario()">＋ Usuario</button></div>
+    <table style="margin-top:12px"><tr><th>Usuario</th><th>Nombre</th><th>Puesto</th><th>Perfil</th><th>Estatus</th><th>Último acceso</th></tr>
+    ${(d.usuarios||[]).map(u=>`<tr class="click" onclick='formUsuario(${JSON.stringify(u).replace(/'/g,"&#39;")})'><td class="mono">${esc(u.usuario)}</td><td>${esc(u.nombre)}</td><td>${esc(u.puesto||'')}</td><td>${esc(u.rol)}</td>
+      <td>${u.activo===false?'<span class="st st-Cancelada">Inactivo</span>':'<span class="st st-Autorizada">Activo</span>'}</td><td>${fdt(u.ultimo_acceso)}</td></tr>`).join('')}</table></div>
+    <div class="card"><b>Accesos recientes</b><table style="margin-top:6px">${(d.accesos||[]).slice(0,30).map(a=>`<tr><td>${fdt(a.fecha)}</td><td class="mono">${esc(a.usuario)}</td><td>${a.ok?'✓ correcto':'<span style="color:var(--red)">✕ fallido</span>'}</td><td class="sub">${esc(a.ip||'')}</td></tr>`).join('')}</table></div>`;
+}
+function formUsuario(u){
+  const n = !u; u = u || {rol:'Solicitante', activo:true};
+  abrirMo(`<h2>${n?'Nuevo usuario':'Editar '+esc(u.usuario)}</h2><div class="grid2" style="max-width:640px">
+    <div><label>Usuario</label><input id="uu" value="${esc(u.usuario||'')}" ${n?'':'disabled'}></div><div><label>Nombre completo</label><input id="un" value="${esc(u.nombre||'')}"></div>
+    <div><label>Puesto</label><input id="upu" value="${esc(u.puesto||'')}"></div><div><label>Correo</label><input id="ue" value="${esc(u.email||'')}"></div>
+    <div><label>Perfil</label><select id="ur">${['Administrador','Solicitante','Firmante'].map(r=>`<option ${u.rol===r?'selected':''}>${r}</option>`).join('')}</select></div>
+    <div><label>Estatus</label><select id="ua"><option value="1" ${u.activo!==false?'selected':''}>Activo</option><option value="0" ${u.activo===false?'selected':''}>Inactivo</option></select></div>
+    <div><label>${n?'Contraseña':'Nueva contraseña (vacío = sin cambio)'}</label><input id="up" type="password" autocomplete="new-password"></div></div>
+    <div class="sub">Mínimo 8 caracteres, con letras y números.</div><div class="err" id="uerr"></div>
+    <button class="btn btn-p" onclick="guardarUsuario()">Guardar</button>`);
+}
+async function guardarUsuario(){
+  const d = await api('POST','/usuarios',{usuario:$('#uu').value.trim(), nombre:$('#un').value.trim(), puesto:$('#upu').value.trim(), email:$('#ue').value.trim(),
+    rol:$('#ur').value, activo:$('#ua').value==='1', password:$('#up').value});
+  if(d.error){ $('#uerr').textContent = d.error; return; }
+  toast('Usuario guardado'); cerrarMo(); vUsuarios();
+}
+
+// ── Mi cuenta ──
+function vCuenta(){
+  $('#main').innerHTML = `<div class="card" style="max-width:460px"><h2>Mi cuenta</h2><div class="sub">${esc(YO.nombre||'')} · ${esc(YO.usuario)} · ${esc(YO.rol)}</div>
+    <label>Contraseña actual</label><input id="pa" type="password"><label>Nueva contraseña</label><input id="pn" type="password"><label>Confirmar</label><input id="pc" type="password">
+    <div class="err" id="perr"></div><button class="btn btn-p" onclick="cambiarPw()">Cambiar contraseña</button></div>`;
+}
+async function cambiarPw(){
+  if($('#pn').value !== $('#pc').value){ $('#perr').textContent = 'La confirmación no coincide'; return; }
+  const d = await api('POST','/mi-password',{actual:$('#pa').value, nueva:$('#pn').value});
+  if(d.error){ $('#perr').textContent = d.error; return; }
+  toast('Contraseña actualizada'); vCuenta();
+}
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') cerrarMo(); });
+iniciar();
+</script>
+</body>
+</html>

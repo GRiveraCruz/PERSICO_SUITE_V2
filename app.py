@@ -952,6 +952,8 @@ def require_login():
         return None
     if request.path.startswith("/api/tareas/externo"):
         return None
+    if request.path == "/firmas" or request.path.startswith("/firmas/"):   # rev183: portal de firmas (usuarios propios)
+        return None
     if not session.get("user"):
         if request.path.startswith("/api/"):
             return jsonify({"error": "no autenticado"}), 401
@@ -26209,6 +26211,494 @@ def api_kpis_pdf():
     <div class="res"><div><b>{tot}</b> KPIs</div><div style="border-left:4px solid #16a34a"><b style="color:#16a34a">{ver}</b> en meta</div><div style="border-left:4px solid #f59e0b"><b style="color:#f59e0b">{amb}</b> en tolerancia</div><div style="border-left:4px solid #c8102e"><b style="color:#c8102e">{rojo}</b> fuera de meta</div></div>
     {"".join(secciones) or '<p>No hay KPIs para el reporte.</p>'}
     <div class="sub" style="margin-top:12px">Barras: valor por periodo (verde en meta, ámbar en tolerancia, rojo fuera de meta, gris en curso) · línea punteada roja = meta.</div>
+    </body></html>"""
+    return Response(html, mimetype="text/html")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  rev183 — PORTAL DE FIRMAS DE COTIZACIONES  (/firmas)
+#  Sitio aparte dentro del mismo servidor, con SUS PROPIOS usuarios y contraseñas
+#  (no usa los usuarios de la Suite). Perfiles: Administrador · Solicitante · Firmante.
+#  Flujo: subir cotización → Job WIP (balance comercial) → monto y ajustes → firmantes →
+#  cada firmante autoriza o rechaza confirmando con SU contraseña (rechazo exige nota).
+# ══════════════════════════════════════════════════════════════════════════════
+import functools as _fp_functools
+from flask import g
+FP_ROLES = ("Administrador", "Solicitante", "Firmante")
+FP_DIR = Path(_DATA) / "FIRMAS"
+FP_MAX_BYTES = 15 * 1024 * 1024
+FP_EXT = {".pdf", ".docx", ".doc", ".xlsx", ".xls", ".png", ".jpg", ".jpeg"}
+FP_INACTIVIDAD_S = 4 * 3600
+_fp_intentos = {}                                           # usuario → [fallos, bloqueado_hasta]
+_fp_lock = Lock()
+
+def _fp_get(nombre, default):
+    try:
+        if _orm and _orm.DB_ENABLED:
+            v = _kpi_snap_get("firmas:" + nombre).get("firmas:" + nombre)
+            return v if v is not None else default
+        p_ = FP_DIR / f"{nombre}.json"
+        return json.loads(p_.read_text(encoding="utf-8")) if p_.exists() else default
+    except Exception as e:
+        print(f"[FIRMAS] {nombre}: {e}"); return default
+
+def _fp_set(nombre, data):
+    if _orm and _orm.DB_ENABLED: _kpi_snap_set("firmas:" + nombre, data); return
+    FP_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = FP_DIR / f".{nombre}.tmp"
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, default=str), encoding="utf-8"); tmp.replace(FP_DIR / f"{nombre}.json")
+
+def _fp_ahora(): return datetime.datetime.now().isoformat(timespec="seconds")
+def _fp_usuarios(): return _fp_get("usuarios", []) or []
+def _fp_usuario(u): return next((x for x in _fp_usuarios() if x["usuario"].lower() == str(u or "").lower()), None)
+def _fp_publico(x): return {k: x.get(k) for k in ("usuario", "nombre", "email", "rol", "activo", "puesto", "creado", "ultimo_acceso")}
+def _fp_ip(): return (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+
+def _fp_actual():
+    u = session.get("fp_user")
+    if not u: return None
+    if time.time() - float(session.get("fp_t") or 0) > FP_INACTIVIDAD_S:
+        session.pop("fp_user", None); return None
+    x = _fp_usuario(u)
+    if not x or not x.get("activo", True): session.pop("fp_user", None); return None
+    session["fp_t"] = time.time()
+    return x
+
+def _fp_req(*roles):
+    """Sesión del portal y rol permitido. Los POST exigen el encabezado X-Firmas (otros sitios no pueden
+    enviarlo con la sesión del usuario → protección contra CSRF)."""
+    def deco(fn):
+        @_fp_functools.wraps(fn)
+        def w(*a, **k):
+            if request.method in ("POST", "PUT", "DELETE") and request.headers.get("X-Firmas") != "1":
+                return jsonify({"error": "Solicitud no válida"}), 400
+            u = _fp_actual()
+            if not u: return jsonify({"error": "Tu sesión terminó. Vuelve a iniciar sesión.", "login": True}), 401
+            if roles and u["rol"] not in roles: return jsonify({"error": "Tu perfil no tiene acceso a esta función"}), 403
+            g.fp = u
+            return fn(*a, **k)
+        return w
+    return deco
+
+def _fp_pw_ok(pw):
+    return bool(pw) and len(pw) >= 8 and re.search(r"[A-Za-z]", pw) and re.search(r"\d", pw)
+
+def _fp_verificar(usuario, pw):
+    """Contraseña con bloqueo de 10 min tras 5 intentos fallidos."""
+    k = str(usuario or "").lower()
+    with _fp_lock:
+        f, hasta = _fp_intentos.get(k, [0, 0])
+        if hasta > time.time(): return None, f"Usuario bloqueado por intentos fallidos. Intenta de nuevo en {int((hasta - time.time()) // 60) + 1} min."
+    x = _fp_usuario(usuario)
+    ok = bool(x and x.get("activo", True) and _verify_password(pw or "", x.get("password_hash")))
+    with _fp_lock:
+        if ok: _fp_intentos.pop(k, None)
+        else:
+            f += 1; _fp_intentos[k] = [0, time.time() + 600] if f >= 5 else [f, 0]
+    return (x if ok else None), (None if ok else "Usuario o contraseña incorrectos")
+
+def _fp_bootstrap():
+    """Primer administrador desde FIRMAS_ADMIN_USER / FIRMAS_ADMIN_PASSWORD (solo si aún no hay usuarios)."""
+    if _fp_usuarios(): return
+    u, p = (_os.environ.get("FIRMAS_ADMIN_USER") or "").strip(), _os.environ.get("FIRMAS_ADMIN_PASSWORD") or ""
+    if u and p:
+        _fp_set("usuarios", [{"usuario": u, "nombre": u, "rol": "Administrador", "activo": True, "password_hash": _hash_bcrypt(p), "creado": _fp_ahora()}])
+
+def _fp_log_acceso(usuario, ok):
+    try:
+        L = (_fp_get("accesos", []) or [])[-499:]
+        L.append({"fecha": _fp_ahora(), "usuario": usuario, "ok": ok, "ip": _fp_ip()})
+        _fp_set("accesos", L)
+    except Exception: pass
+
+# ── Página ──
+@app.route("/firmas")
+@app.route("/firmas/")
+def fp_pagina():
+    return send_from_directory(str(Path(app.static_folder)), "firmas.html")
+
+# ── Sesión ──
+@app.route("/firmas/api/estado", methods=["GET"])
+def fp_estado():
+    _fp_bootstrap()
+    u = _fp_actual()
+    return jsonify({"usuario": _fp_publico(u) if u else None, "sin_usuarios": not _fp_usuarios(),
+                    "puede_configurar": (not _fp_usuarios()) and bool(session.get("user")) and is_admin()})
+
+@app.route("/firmas/api/login", methods=["POST"])
+def fp_login():
+    if request.headers.get("X-Firmas") != "1": return jsonify({"error": "Solicitud no válida"}), 400
+    _fp_bootstrap()
+    b = request.json or {}
+    x, err = _fp_verificar(b.get("usuario"), b.get("password"))
+    _fp_log_acceso(str(b.get("usuario") or "")[:40], bool(x))
+    if not x: return jsonify({"error": err}), 401
+    session["fp_user"] = x["usuario"]; session["fp_t"] = time.time()
+    with lock:
+        us = _fp_usuarios()
+        for y in us:
+            if y["usuario"] == x["usuario"]: y["ultimo_acceso"] = _fp_ahora()
+        _fp_set("usuarios", us)
+    return jsonify({"ok": True, "usuario": _fp_publico(x)})
+
+@app.route("/firmas/api/logout", methods=["POST"])
+def fp_logout():
+    session.pop("fp_user", None); session.pop("fp_t", None)
+    return jsonify({"ok": True})
+
+@app.route("/firmas/api/configurar", methods=["POST"])
+def fp_configurar():
+    """Primer administrador del portal: solo si aún no hay usuarios y quien lo crea es administrador de la Suite."""
+    if request.headers.get("X-Firmas") != "1": return jsonify({"error": "Solicitud no válida"}), 400
+    if _fp_usuarios(): return jsonify({"error": "El portal ya tiene usuarios"}), 400
+    if not (session.get("user") and is_admin()): return jsonify({"error": "Inicia sesión en Persico Suite como administrador para crear el primer usuario"}), 403
+    b = request.json or {}
+    u = re.sub(r"[^\w.\-@]", "", str(b.get("usuario") or ""))[:40]
+    if len(u) < 3: return jsonify({"error": "Usuario de al menos 3 caracteres"}), 400
+    if not _fp_pw_ok(b.get("password")): return jsonify({"error": "La contraseña debe tener al menos 8 caracteres, con letras y números"}), 400
+    _fp_set("usuarios", [{"usuario": u, "nombre": str(b.get("nombre") or u)[:80], "email": str(b.get("email") or "")[:120], "rol": "Administrador",
+                          "activo": True, "password_hash": _hash_bcrypt(b["password"]), "creado": _fp_ahora(), "creado_por": "Suite: " + session["user"]}])
+    return jsonify({"ok": True})
+
+@app.route("/firmas/api/mi-password", methods=["POST"])
+@_fp_req()
+def fp_mi_password():
+    b = request.json or {}
+    x, err = _fp_verificar(g.fp["usuario"], b.get("actual"))
+    if not x: return jsonify({"error": "La contraseña actual no es correcta"}), 400
+    if not _fp_pw_ok(b.get("nueva")): return jsonify({"error": "La nueva contraseña debe tener al menos 8 caracteres, con letras y números"}), 400
+    with lock:
+        us = _fp_usuarios()
+        for y in us:
+            if y["usuario"] == x["usuario"]: y["password_hash"] = _hash_bcrypt(b["nueva"]); y["password_cambiado"] = _fp_ahora()
+        _fp_set("usuarios", us)
+    return jsonify({"ok": True})
+
+# ── Usuarios ──
+@app.route("/firmas/api/usuarios", methods=["GET"])
+@_fp_req()
+def fp_usuarios_list():
+    us = _fp_usuarios()
+    if g.fp["rol"] != "Administrador":          # los demás solo ven a quién pueden elegir como firmante
+        us = [x for x in us if x.get("activo", True) and x["rol"] in ("Firmante", "Administrador")]
+        return jsonify({"usuarios": [{k: x.get(k) for k in ("usuario", "nombre", "puesto", "rol")} for x in us]})
+    return jsonify({"usuarios": [_fp_publico(x) for x in us], "accesos": list(reversed(_fp_get("accesos", []) or []))[:100]})
+
+@app.route("/firmas/api/usuarios", methods=["POST"])
+@_fp_req("Administrador")
+def fp_usuarios_guardar():
+    b = request.json or {}
+    u = re.sub(r"[^\w.\-@]", "", str(b.get("usuario") or ""))[:40]
+    if len(u) < 3: return jsonify({"error": "Usuario de al menos 3 caracteres (letras, números, punto o guion)"}), 400
+    if b.get("rol") not in FP_ROLES: return jsonify({"error": "Perfil inválido"}), 400
+    with lock:
+        us = _fp_usuarios(); x = next((y for y in us if y["usuario"].lower() == u.lower()), None)
+        nuevo = x is None
+        if b.get("password") or nuevo:
+            if not _fp_pw_ok(b.get("password")): return jsonify({"error": "La contraseña debe tener al menos 8 caracteres, con letras y números"}), 400
+        if not nuevo and x["usuario"] == g.fp["usuario"] and (b.get("rol") != "Administrador" or b.get("activo") is False):
+            return jsonify({"error": "No puedes quitarte el perfil de Administrador ni desactivarte a ti mismo"}), 400
+        if nuevo:
+            x = {"usuario": u, "creado": _fp_ahora(), "creado_por": g.fp["usuario"]}; us.append(x)
+        x.update(nombre=str(b.get("nombre") or u)[:80], email=str(b.get("email") or "")[:120], puesto=str(b.get("puesto") or "")[:80],
+                 rol=b["rol"], activo=bool(b.get("activo", True)))
+        if b.get("password"): x["password_hash"] = _hash_bcrypt(b["password"]); x["password_cambiado"] = _fp_ahora()
+        _fp_set("usuarios", us)
+    return jsonify({"ok": True, "usuario": _fp_publico(x)})
+
+# ── Jobs WIP y balance comercial ──
+@app.route("/firmas/api/jobs", methods=["GET"])
+@_fp_req("Administrador", "Solicitante")
+def fp_jobs():
+    jobs = [j for j in scan_jobs() if str(j.get("status") or "").upper() == "WIP"]
+    return jsonify({"jobs": [{"job": j["job_number"], "cliente": j.get("customer", ""), "descripcion": j.get("description", ""), "pm": j.get("pm", "")}
+                             for j in sorted(jobs, key=lambda x: x["job_number"])]})
+
+FP_RUBROS = [("est_material_mecanico", "Material mecánico"), ("est_material_electrico", "Material eléctrico"),
+             ("est_major_items", "Componentes mayores"), ("est_servicios_externos", "Servicios externos")]
+FP_BAL_KEYS = ("job", "ptsv", "target_compras", "compras", "n_oc", "ahorro", "ahorro_pct", "rubros", "portal", "fecha")
+
+def _fp_balance(job):
+    """rev184: resultado COMERCIAL del Job (sin venta/CPO): Target Compras de Configurar Proyecto ▸ Presupuesto,
+    compras (Purchase Orders, vida del Job), ahorro comercial y composición del target por rubro."""
+    j = next((x for x in scan_jobs() if x["job_number"].upper() == str(job or "").upper()), None)
+    if not j: return None
+    jn = j["job_number"]; jc, ptsv = {}, ""
+    for cfg in projcfg_load():
+        for x in cfg.get("jobs") or []:
+            if (x.get("job_number") or "").strip().upper() == jn.upper() and x.get("target_compras") not in (None, ""):
+                jc, ptsv = x, cfg.get("ptsv") or ""; break
+        if jc: break
+    tc = float(jc["target_compras"]) if jc.get("target_compras") not in (None, "") else None
+    try:
+        d = _build_report_data_vida(jn, anio_inicio=int(_year_of(j) or CURRENT_YEAR))
+        compras, n_oc = round(float(d.get("purchasing_total") or 0), 2), len(d.get("po_items") or [])
+    except Exception as e:
+        print(f"[FIRMAS] compras {jn}: {e}"); compras, n_oc = 0.0, 0
+    sols = [x for x in (_fp_get("solicitudes", []) or []) if x.get("job", "").upper() == jn.upper()]
+    return {"job": jn, "ptsv": ptsv, "target_compras": tc, "compras": compras, "n_oc": n_oc,
+            "ahorro": round(tc - compras, 2) if tc is not None else None,
+            "ahorro_pct": round((tc - compras) / tc * 100, 1) if tc else None,
+            "rubros": [{"rubro": n, "disponible": round(float(jc.get(k) or 0), 2)} for k, n in FP_RUBROS] if jc else [],
+            "portal": {"autorizadas_usd": round(sum(float(x.get("monto_usd") or 0) for x in sols if x.get("estatus") == "Autorizada"), 2),
+                       "pendientes_usd": round(sum(float(x.get("monto_usd") or 0) for x in sols if x.get("estatus") == "Pendiente"), 2),
+                       "n_autorizadas": sum(1 for x in sols if x.get("estatus") == "Autorizada"),
+                       "n_pendientes": sum(1 for x in sols if x.get("estatus") == "Pendiente")},
+            "fecha": _fp_ahora()}
+
+def _fp_bal_publico(b):
+    """Solo datos comerciales (las solicitudes anteriores a rev184 guardaban también venta y resultado operativo)."""
+    return {k: (b or {}).get(k) for k in FP_BAL_KEYS}
+
+@app.route("/firmas/api/balance/<job>", methods=["GET"])
+@_fp_req()
+def fp_balance(job):
+    b = _fp_balance(job)
+    if not b: return jsonify({"error": "Job no encontrado"}), 404
+    return jsonify(b)
+
+@app.route("/firmas/api/tipo-cambio", methods=["GET"])
+@_fp_req()
+def fp_tc():
+    r = fx_rate_for_date(datetime.date.today().isoformat(), fx_load_all())
+    return jsonify({"tipo_cambio": float(r) if r else None})
+
+# ── Solicitudes ──
+def _fp_visible(s, u):
+    if u["rol"] == "Administrador": return True
+    return s.get("creado_por") == u["usuario"] or any(f["usuario"] == u["usuario"] for f in s.get("firmantes") or [])
+
+def _fp_resumen(s, u):
+    mio = next((f for f in s.get("firmantes") or [] if f["usuario"] == u["usuario"]), None)
+    r = {k: s.get(k) for k in ("id", "job", "cliente", "proveedor", "folio_cotizacion", "concepto", "monto", "moneda", "monto_usd", "estatus",
+                               "creado", "creado_por", "creado_por_nombre", "cerrado", "archivo")}
+    r["firmantes"] = [{k: f.get(k) for k in ("usuario", "nombre", "decision", "fecha")} for f in s.get("firmantes") or []]
+    r["mi_turno"] = bool(mio and not mio.get("decision") and s.get("estatus") == "Pendiente")
+    return r
+
+@app.route("/firmas/api/solicitudes", methods=["GET"])
+@_fp_req()
+def fp_solicitudes():
+    L = [s for s in (_fp_get("solicitudes", []) or []) if _fp_visible(s, g.fp)]
+    return jsonify({"solicitudes": [_fp_resumen(s, g.fp) for s in reversed(L)]})
+
+FP_ACCIONES = {"omitir": "Omitir ítem", "seleccionar": "Seleccionar opción", "aumentar": "Aumentar cantidad", "reducir": "Reducir cantidad", "otro": "Otro"}
+
+@app.route("/firmas/api/solicitudes", methods=["POST"])
+@_fp_req("Administrador", "Solicitante")
+def fp_crear():
+    f = request.files.get("archivo")
+    if not f or not f.filename: return jsonify({"error": "Adjunta la cotización (PDF o documento)"}), 400
+    ext = Path(f.filename).suffix.lower()
+    if ext not in FP_EXT: return jsonify({"error": "Formato no permitido: usa PDF, Word, Excel o imagen"}), 400
+    raw = f.read()
+    if not raw: return jsonify({"error": "El archivo está vacío"}), 400
+    if len(raw) > FP_MAX_BYTES: return jsonify({"error": "El archivo no debe pasar de 15 MB"}), 400
+    try: d = json.loads(request.form.get("datos") or "{}")
+    except ValueError: return jsonify({"error": "Datos inválidos"}), 400
+    job = str(d.get("job") or "").strip().upper()
+    jobs = {j["job_number"].upper(): j for j in scan_jobs() if str(j.get("status") or "").upper() == "WIP"}
+    if job not in jobs: return jsonify({"error": "Elige un Job en WIP"}), 400
+    try: monto = round(float(d.get("monto")), 2)
+    except (TypeError, ValueError): monto = 0
+    if monto <= 0: return jsonify({"error": "Captura el valor de la cotización"}), 400
+    moneda = "MXN" if d.get("moneda") == "MXN" else "USD"
+    tc = None
+    if moneda == "MXN":
+        try: tc = float(d.get("tipo_cambio") or 0) or float(fx_rate_for_date(datetime.date.today().isoformat(), fx_load_all()) or 0)
+        except (TypeError, ValueError): tc = 0
+        if not tc or tc <= 1: return jsonify({"error": "No hay tipo de cambio del día: captúralo para convertir a USD"}), 400
+    monto_usd = round(monto / tc, 2) if moneda == "MXN" else monto
+    validos = {x["usuario"]: x for x in _fp_usuarios() if x.get("activo", True) and x["rol"] in ("Firmante", "Administrador")}
+    firm = []
+    for uf in d.get("firmantes") or []:
+        if uf in validos and uf not in [x["usuario"] for x in firm]:
+            firm.append({"usuario": uf, "nombre": validos[uf].get("nombre") or uf, "puesto": validos[uf].get("puesto") or ""})
+    if not firm: return jsonify({"error": "Selecciona al menos un firmante"}), 400
+    ajustes = []
+    for a in d.get("ajustes") or []:
+        if a.get("accion") not in FP_ACCIONES or not str(a.get("item") or "").strip(): continue
+        aj = {"accion": a["accion"], "accion_txt": FP_ACCIONES[a["accion"]], "item": str(a["item"]).strip()[:200],
+              "cantidad_actual": a.get("cantidad_actual") if a.get("cantidad_actual") not in ("", None) else None,
+              "cantidad_nueva": a.get("cantidad_nueva") if a.get("cantidad_nueva") not in ("", None) else None,
+              "nota": str(a.get("nota") or "").strip()[:500]}
+        if a["accion"] in ("aumentar", "reducir") and aj["cantidad_nueva"] is None:
+            return jsonify({"error": f"Indica la nueva cantidad de «{aj['item']}»"}), 400
+        ajustes.append(aj)
+    sha = hashlib.sha256(raw).hexdigest()
+    bal = _fp_balance(job) or {}
+    with lock:
+        L = _fp_get("solicitudes", []) or []
+        n = max([int(str(s["id"]).split("-")[-1]) for s in L if str(s.get("id", "")).startswith("SF-")] + [0]) + 1
+        sid = f"SF-{n:06d}"
+        nombre = re.sub(r"[^\w.\- ]", "_", Path(f.filename).name)[:120] or f"cotizacion{ext}"
+        dest = FP_DIR / sid; dest.mkdir(parents=True, exist_ok=True); (dest / nombre).write_bytes(raw)
+        if _orm and _orm.DB_ENABLED:                                     # respaldo del documento en la base
+            import base64 as _b64
+            _kpi_snap_set(f"firmasdoc:{sid}", {"nombre": nombre, "b64": _b64.b64encode(raw).decode()})
+        s = {"id": sid, "job": job, "cliente": jobs[job].get("customer", ""), "job_descripcion": jobs[job].get("description", ""),
+             "proveedor": str(d.get("proveedor") or "").strip()[:120], "folio_cotizacion": str(d.get("folio_cotizacion") or "").strip()[:60],
+             "concepto": str(d.get("concepto") or "").strip()[:300], "monto": monto, "moneda": moneda, "tipo_cambio": tc, "monto_usd": monto_usd,
+             "notas": str(d.get("notas") or "").strip()[:3000], "ajustes": ajustes, "firmantes": firm,
+             "archivo": {"nombre": nombre, "bytes": len(raw), "sha256": sha}, "balance": bal,
+             "estatus": "Pendiente", "creado": _fp_ahora(), "creado_por": g.fp["usuario"], "creado_por_nombre": g.fp.get("nombre"),
+             "bitacora": [{"fecha": _fp_ahora(), "usuario": g.fp["usuario"], "evento": "Solicitud creada", "detalle": f"{len(firm)} firmante(s)"}],
+             "notas_adicionales": []}
+        L.append(s); _fp_set("solicitudes", L)
+    return jsonify({"ok": True, "id": sid})
+
+def _fp_buscar(sid):
+    L = _fp_get("solicitudes", []) or []
+    return L, next((s for s in L if s["id"] == sid), None)
+
+@app.route("/firmas/api/solicitudes/<sid>", methods=["GET"])
+@_fp_req()
+def fp_detalle(sid):
+    _L, s = _fp_buscar(sid)
+    if not s or not _fp_visible(s, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
+    r = dict(s); mt = _fp_resumen(s, g.fp)["mi_turno"]; r["mi_turno"] = mt; r["balance"] = _fp_bal_publico(s.get("balance"))
+    r["firmantes"] = [{k: v for k, v in f.items() if k not in ("navegador",)} for f in s.get("firmantes") or []]
+    r["puede_cancelar"] = s["estatus"] == "Pendiente" and (g.fp["rol"] == "Administrador" or s["creado_por"] == g.fp["usuario"])
+    return jsonify(r)
+
+@app.route("/firmas/api/solicitudes/<sid>/archivo", methods=["GET"])
+@_fp_req()
+def fp_archivo(sid):
+    _L, s = _fp_buscar(sid)
+    if not s or not _fp_visible(s, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
+    nombre = s["archivo"]["nombre"]; p_ = FP_DIR / sid / nombre
+    if p_.is_file(): data = p_.read_bytes()
+    else:
+        d = _kpi_snap_get(f"firmasdoc:{sid}").get(f"firmasdoc:{sid}") if (_orm and _orm.DB_ENABLED) else None
+        if not d: return jsonify({"error": "No se encontró el archivo en el servidor"}), 404
+        import base64 as _b64
+        data = _b64.b64decode(d["b64"])
+        try: p_.parent.mkdir(parents=True, exist_ok=True); p_.write_bytes(data)
+        except OSError: pass
+    import mimetypes
+    mt = mimetypes.guess_type(nombre)[0] or "application/octet-stream"
+    disp = "inline" if mt in ("application/pdf", "image/png", "image/jpeg") else "attachment"
+    return Response(data, mimetype=mt, headers={"Content-Disposition": f'{disp}; filename="{nombre}"'})
+
+@app.route("/firmas/api/solicitudes/<sid>/firmar", methods=["POST"])
+@_fp_req("Administrador", "Firmante")
+def fp_firmar(sid):
+    b = request.json or {}
+    dec = b.get("decision")
+    if dec not in ("Autorizada", "Rechazada"): return jsonify({"error": "Decisión inválida"}), 400
+    nota = str(b.get("nota") or "").strip()[:2000]
+    if dec == "Rechazada" and len(nota) < 5: return jsonify({"error": "Para rechazar escribe la causa del rechazo"}), 400
+    _L, s0 = _fp_buscar(sid)
+    if not s0 or not _fp_visible(s0, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
+    x, err = _fp_verificar(g.fp["usuario"], b.get("password"))           # la firma se confirma con la contraseña
+    if not x: return jsonify({"error": err if "bloqueado" in (err or "") else "Contraseña incorrecta: la firma no se registró"}), 400
+    with lock:
+        L, s = _fp_buscar(sid)
+        if s["estatus"] != "Pendiente": return jsonify({"error": f"La solicitud ya está {s['estatus']}"}), 409
+        f = next((y for y in s["firmantes"] if y["usuario"] == g.fp["usuario"]), None)
+        if not f: return jsonify({"error": "No eres firmante de esta solicitud"}), 403
+        if f.get("decision"): return jsonify({"error": "Ya firmaste esta solicitud"}), 409
+        fecha = _fp_ahora()
+        huella = hashlib.sha256("|".join([sid, s["archivo"]["sha256"], f"{s['monto']:.2f}", s["moneda"], s["job"], g.fp["usuario"], dec, fecha, nota]).encode()).hexdigest()
+        f.update(decision=dec, fecha=fecha, nota=nota, huella=huella, ip=_fp_ip(), navegador=(request.headers.get("User-Agent") or "")[:160])
+        s["bitacora"].append({"fecha": fecha, "usuario": g.fp["usuario"], "evento": "Autorizó" if dec == "Autorizada" else "Rechazó", "detalle": nota})
+        if dec == "Rechazada":
+            s["estatus"] = "Rechazada"; s["cerrado"] = fecha
+        elif all(y.get("decision") == "Autorizada" for y in s["firmantes"]):
+            s["estatus"] = "Autorizada"; s["cerrado"] = fecha
+            s["bitacora"].append({"fecha": fecha, "usuario": "sistema", "evento": "Solicitud autorizada", "detalle": "Firmaron todos los firmantes"})
+        _fp_set("solicitudes", L)
+    return jsonify({"ok": True, "estatus": s["estatus"], "huella": huella})
+
+@app.route("/firmas/api/solicitudes/<sid>/nota", methods=["POST"])
+@_fp_req()
+def fp_nota(sid):
+    t = str((request.json or {}).get("nota") or "").strip()[:2000]
+    if len(t) < 2: return jsonify({"error": "Escribe la nota"}), 400
+    with lock:
+        L, s = _fp_buscar(sid)
+        if not s or not _fp_visible(s, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
+        s.setdefault("notas_adicionales", []).append({"fecha": _fp_ahora(), "usuario": g.fp["usuario"], "nombre": g.fp.get("nombre"), "nota": t})
+        s["bitacora"].append({"fecha": _fp_ahora(), "usuario": g.fp["usuario"], "evento": "Nota", "detalle": t[:120]})
+        _fp_set("solicitudes", L)
+    return jsonify({"ok": True})
+
+@app.route("/firmas/api/solicitudes/<sid>/cancelar", methods=["POST"])
+@_fp_req("Administrador", "Solicitante")
+def fp_cancelar(sid):
+    motivo = str((request.json or {}).get("motivo") or "").strip()[:500]
+    if len(motivo) < 3: return jsonify({"error": "Escribe el motivo de la cancelación"}), 400
+    with lock:
+        L, s = _fp_buscar(sid)
+        if not s or not _fp_visible(s, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
+        if g.fp["rol"] != "Administrador" and s["creado_por"] != g.fp["usuario"]: return jsonify({"error": "Solo quien la creó o un Administrador puede cancelarla"}), 403
+        if s["estatus"] != "Pendiente": return jsonify({"error": f"La solicitud ya está {s['estatus']}"}), 409
+        s["estatus"] = "Cancelada"; s["cerrado"] = _fp_ahora()
+        s["bitacora"].append({"fecha": _fp_ahora(), "usuario": g.fp["usuario"], "evento": "Cancelada", "detalle": motivo})
+        _fp_set("solicitudes", L)
+    return jsonify({"ok": True})
+
+@app.route("/firmas/api/registro.csv", methods=["GET"])
+@_fp_req()
+def fp_registro_csv():
+    import csv, io as _io
+    buf = _io.StringIO(); w = csv.writer(buf)
+    w.writerow(["Folio", "Fecha", "Job", "Cliente", "Proveedor", "Folio oferta", "Concepto", "Monto", "Moneda", "Monto USD", "Estatus",
+                "Solicitó", "Firmantes", "Cierre", "Archivo", "SHA-256"])
+    for s in (_fp_get("solicitudes", []) or []):
+        if not _fp_visible(s, g.fp): continue
+        w.writerow([s["id"], s["creado"][:16].replace("T", " "), s["job"], s.get("cliente"), s.get("proveedor"), s.get("folio_cotizacion"), s.get("concepto"),
+                    s["monto"], s["moneda"], s["monto_usd"], s["estatus"], s.get("creado_por_nombre") or s["creado_por"],
+                    "; ".join(f"{f['nombre']}: {f.get('decision') or 'pendiente'}" for f in s["firmantes"]), (s.get("cerrado") or "")[:16].replace("T", " "),
+                    s["archivo"]["nombre"], s["archivo"]["sha256"]])
+    return Response("﻿" + buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": 'attachment; filename="registro_cotizaciones.csv"'})
+
+@app.route("/firmas/api/solicitudes/<sid>/hoja", methods=["GET"])
+@_fp_req()
+def fp_hoja(sid):
+    """Hoja de autorización imprimible (Guardar como PDF)."""
+    _L, s = _fp_buscar(sid)
+    if not s or not _fp_visible(s, g.fp): return "No encontrada", 404
+    e = _html.escape; b = _fp_bal_publico(s.get("balance"))
+    m = lambda v: "—" if v in (None, "") else f"${float(v):,.2f}"
+    tcomp = b.get("target_compras"); ah = b.get("ahorro")
+    desp = (float(ah) - float(s["monto_usd"])) if ah is not None else None
+    rub = "".join(f"<tr><td>{e(r['rubro'])}</td><td class=r>{m(r['disponible'])}</td></tr>" for r in b.get("rubros") or [])
+    filas_aj = "".join(f"<tr><td>{e(a['accion_txt'])}</td><td>{e(a['item'])}</td><td class=r>{e(str(a.get('cantidad_actual') if a.get('cantidad_actual') is not None else ''))}</td>"
+                       f"<td class=r>{e(str(a.get('cantidad_nueva') if a.get('cantidad_nueva') is not None else ''))}</td><td>{e(a.get('nota') or '')}</td></tr>" for a in s.get("ajustes") or [])
+    col = {"Autorizada": "#15803d", "Rechazada": "#c8102e", "Cancelada": "#64748b"}
+    firmas = "".join(f"""<div class="firma"><div class="fn">{e(f['nombre'])}</div><div class="fp">{e(f.get('puesto') or '')}</div>
+        <div style="color:{col.get(f.get('decision'), '#b45309')};font-weight:700;font-size:13px">{e(f.get('decision') or 'Pendiente')}</div>
+        <div class="fp">{e((f.get('fecha') or '').replace('T', ' '))}</div>{f"<div class=fp>Nota: {e(f.get('nota'))}</div>" if f.get('nota') else ''}
+        {f"<div class=h>Firma electrónica (SHA-256): {f['huella']}</div>" if f.get('huella') else ''}</div>""" for f in s["firmantes"])
+    notas_ad = ("<h2>Notas adicionales</h2>" + "".join(f"<div>• <b>{e(n.get('nombre') or n['usuario'])}</b> ({e(n['fecha'].replace('T', ' '))}): {e(n['nota'])}</div>"
+                                                        for n in s["notas_adicionales"])) if s.get("notas_adicionales") else ""
+    canc = next((x for x in s.get("bitacora") or [] if x.get("evento") == "Cancelada"), None)
+    html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>{e(sid)} · Autorización de cotización</title><style>
+    @page{{size:letter;margin:12mm}} body{{font-family:Arial,sans-serif;font-size:11px;color:#222;margin:16px}} header{{display:flex;gap:12px;align-items:center;border-bottom:3px solid #c8102e;padding-bottom:6px}}
+    header img{{height:28px}} h1{{font-size:17px;margin:0}} .sub{{color:#666;font-size:10.5px}} .st{{font-size:15px;font-weight:800;color:{col.get(s['estatus'], '#b45309')}}}
+    table{{width:100%;border-collapse:collapse;margin-top:6px}} th{{background:#1f3864;color:#fff;text-align:left;padding:5px 7px;font-size:9.5px;text-transform:uppercase}} td{{padding:5px 7px;border-bottom:1px solid #e3e3e3;vertical-align:top}}
+    .r{{text-align:right}} h2{{font-size:12.5px;margin:14px 0 4px;border-bottom:1px solid #ddd}} .grid{{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px}} .grid div b{{display:inline-block;min-width:120px;color:#555;font-weight:600}}
+    .firmas{{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-top:6px}} .firma{{border:1px solid #ddd;border-radius:8px;padding:10px;page-break-inside:avoid}} .fn{{font-weight:700}} .fp{{color:#666;font-size:10px}} .h{{font-family:monospace;font-size:8px;color:#888;margin-top:4px;word-break:break-all}}
+    .noprint{{margin-bottom:8px}} @media print{{.noprint{{display:none}}}}</style></head><body>
+    <div class="noprint"><button onclick="window.print()" style="padding:7px 14px;background:#c8102e;color:#fff;border:none;border-radius:6px;cursor:pointer">🖨 Imprimir / Guardar como PDF</button></div>
+    <header><img src="/static/persico_logo.webp" onerror="this.style.display='none'"><div style="flex:1"><h1>Autorización de cotización {e(sid)}</h1><div class="sub">Persico · Portal de firmas · generado {datetime.datetime.now():%d/%m/%Y %H:%M}</div></div><div class="st">{e(s['estatus'])}</div></header>
+    {f"<div style='color:#64748b;margin-top:6px'>Cancelada por {e(canc['usuario'])} el {e(canc['fecha'].replace('T', ' '))}: {e(canc.get('detalle') or '')}</div>" if canc else ''}
+    <h2>Datos de la solicitud</h2><div class="grid">
+      <div><b>Job</b>{e(s['job'])} · {e(s.get('cliente') or '')}</div><div><b>Proveedor</b>{e(s.get('proveedor') or '—')}</div>
+      <div><b>Folio de la oferta</b>{e(s.get('folio_cotizacion') or '—')}</div><div><b>Concepto</b>{e(s.get('concepto') or '—')}</div>
+      <div><b>Valor</b>{m(s['monto'])} {e(s['moneda'])}{f" (TC {s['tipo_cambio']:.4f} = {m(s['monto_usd'])} USD)" if s['moneda'] == 'MXN' else ''}</div>
+      <div><b>Solicitó</b>{e(s.get('creado_por_nombre') or s['creado_por'])} · {e(s['creado'].replace('T', ' '))}</div>
+      <div style="grid-column:1/3"><b>Documento</b>{e(s['archivo']['nombre'])} · SHA-256 <span style="font-family:monospace;font-size:9px">{s['archivo']['sha256']}</span></div></div>
+    {f"<h2>Notas</h2><div style='white-space:pre-wrap'>{e(s['notas'])}</div>" if s.get('notas') else ''}
+    {f"<h2>Ajustes a la cotización</h2><table><tr><th>Acción</th><th>Ítem</th><th class=r>Cant. actual</th><th class=r>Cant. nueva</th><th>Nota</th></tr>{filas_aj}</table>" if filas_aj else ''}
+    <h2>Resultado comercial del Job al crear la solicitud ({e((b.get('fecha') or s['creado'])[:10])}, USD){f" · {e(b['ptsv'])}" if b.get('ptsv') else ''}</h2><table>
+      <tr><td>Target Compras</td><td class=r>{m(tcomp)}</td><td>Purchase Orders ({b.get('n_oc') or 0} OC)</td><td class=r>{m(b.get('compras'))}</td></tr>
+      <tr><td><b>Ahorro comercial actual</b></td><td class=r><b>{m(ah)}</b>{f" ({b['ahorro_pct']}%)" if b.get('ahorro_pct') is not None else ''}</td>
+          <td><b>Después de esta cotización</b></td><td class=r><b style="color:{'#c8102e' if (desp or 0) < 0 else '#15803d'}">{m(desp)}</b>{f" ({desp / float(tcomp) * 100:.1f}%)" if desp is not None and tcomp else ''}</td></tr></table>
+    {f"<table style='margin-top:4px'><tr><th>Composición del Target Compras</th><th class=r>Disponible</th></tr>{rub}</table>" if rub else ''}
+    <h2>Firmas</h2><div class="firmas">{firmas}</div>
+    {notas_ad}
+    <div class="sub" style="margin-top:14px">Cada firma se confirmó con la contraseña personal del firmante. La firma electrónica es la huella SHA-256 de: folio, documento, monto, moneda, Job, firmante, decisión, fecha y nota.</div>
     </body></html>"""
     return Response(html, mimetype="text/html")
 
