@@ -3825,7 +3825,7 @@ function poFiltered(){
     if(mon==='MXN' && r.tipo_cambio>1) return false;
     if(mon==='USD' && r.tipo_cambio<=1) return false;
     if(r.subtotal<minSub) return false;
-    if(gs && !((r.gpo_number||'')+(r.clave||'')+(r.nombre||'')+(r.entregar_a||'')+(r.estatus||'')+' '+(r.po_sae||'')).toString().toLowerCase().includes(gs)) return false;
+    if(gs && !((r.gpo_number||'')+(r.clave||'')+(r.nombre||'')+(r.entregar_a||'')+(r.estatus||'')+' '+(r.po_sae||'')+' '+(r.cotizaciones_ref||'')).toString().toLowerCase().includes(gs)) return false;   // rev193: también por folio de cotización
     return true;
   }).sort((a,b)=>{
     const {key,dir}=sortState.po;
@@ -3906,7 +3906,7 @@ function poRender(){
     const rowIdx = poFiltered().indexOf(r);
     const editBtn = `<button onclick="poOpenEdit(${rowIdx})" class="btn-reload" style="font-size:10px;padding:3px 8px;margin-left:4px" title="Editar registro">Editar</button>`;
     return`<tr>
-      <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--red);font-weight:600;white-space:nowrap">${esc(String(poLabel))}${r.po_sae?`<div style="font-size:9.5px;color:var(--muted2);font-weight:400" title="No. de PO de SAE">SAE ${esc(r.po_sae)}</div>`:''}</td>
+      <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--red);font-weight:600;white-space:nowrap">${esc(String(poLabel))}${r.po_sae?`<div style="font-size:9.5px;color:var(--muted2);font-weight:400" title="No. de PO de SAE">SAE ${esc(r.po_sae)}</div>`:''}${r.cotizaciones_ref?`<div style="font-size:9.5px;color:#6d28d9;font-weight:400;white-space:normal;max-width:180px" title="Cotización(es) de referencia">Cot. ${esc(r.cotizaciones_ref)}</div>`:''}${r.fecha_entrega_estimada?`<div style="font-size:9.5px;color:var(--muted2);font-weight:400" title="Fecha estimada de entrega">Entrega ${esc(r.fecha_entrega_estimada)}</div>`:''}</td>
       <td style="color:var(--muted2)">${poFmtDate(r.fecha_doc)}</td>
       <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--amber)">${esc(r.entregar_a||'—')}</td>
       <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--gold)">${esc(r.cpo||'—')}</td>
@@ -8994,8 +8994,12 @@ async function reqRenderTab(){
 }
 
 // ══ BOM de Manufactura (planos PDF) ══
-const REQ_MANUF_STATUS = ['Solicitado','Comprado','Orden interna','Fabricado'];
-const REQ_MANUF_COLOR  = {'Solicitado':['#a16207','#fef3c7'],'Comprado':['#15803d','#dcfce7'],'Orden interna':['#1d4ed8','#dbeafe'],'Fabricado':['#0f766e','#ccfbf1']};
+const REQ_MANUF_STATUS = ['Solicitado','Comprado','Orden interna','OP + OC','Fabricado'];   // rev192: OP + OC = pieza Mixta con ambas órdenes
+const REQ_MANUF_COLOR  = {'Solicitado':['#a16207','#fef3c7'],'Comprado':['#15803d','#dcfce7'],'Orden interna':['#1d4ed8','#dbeafe'],'OP + OC':['#6d28d9','#ede9fe'],'Fabricado':['#0f766e','#ccfbf1']};
+// rev192: piezas Mixtas — llevan OP y OC; quedan abiertas hasta tener las dos
+const reqMixtaFalta = it => it.fabricacion!=='Mixta' ? [] : [...(!it.orden_produccion?['OP']:[]), ...(!((parseFloat(it.cantidad_comprada)||0)>0)?['OC']:[])];
+const reqPuedeOP = it => !it.orden_produccion && ((it.fabricacion==='Interna' && it.status==='Solicitado') || (it.fabricacion==='Mixta' && ['Solicitado','Comprado'].includes(it.status)));
+const reqPuedeOCManuf = it => reqPendiente(it)>0 && ((it.fabricacion==='Externa' && it.status==='Solicitado') || (it.fabricacion==='Mixta' && it.status!=='Cancelado'));
 const REQ_FABRICACION  = ['Interna','Externa','Mixta'];
 let REQ_THEAD_COMPRA = null;   // encabezado original (compras); se guarda en el primer render
 async function reqSubirPlanos(files){
@@ -9029,6 +9033,7 @@ async function reqManufSet(itemId, campo, valor){
   try{
     const r = await apiCall('PUT','/requisiciones/'+itemId,{[campo]:valor});
     if(r.error){ toast(r.error,'er'); }
+    else if(r.version){ _reqCambios.version = r.version; toast(`Nueva versión del BOM: v${r.version}`,'ok'); }   // rev191
     await reqRenderTab();
   }catch(e){ toast('Error: '+e,'er'); }
 }
@@ -9038,16 +9043,17 @@ function reqManufEditar(itemId, campo, actual){
 }
 function reqOpenOP(){
   if(!reqCurrentJob){ toast('Selecciona un Job','er'); return; }
-  const filas = reqItems.filter(it=>it.fabricacion==='Interna' && it.status==='Solicitado' && !it.orden_produccion);
-  const otras = reqItems.filter(it=>it.status==='Solicitado' && it.fabricacion!=='Interna' && !it.orden_produccion).length;
+  const filas = reqItems.filter(reqPuedeOP);
+  const otras = reqItems.filter(it=>it.status==='Solicitado' && !['Interna','Mixta'].includes(it.fabricacion) && !it.orden_produccion).length;
   document.getElementById('req-op-list').innerHTML = filas.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px">
     <thead><tr style="font-size:10px;color:var(--muted);text-transform:uppercase"><th style="width:28px"><input type="checkbox" checked onchange="document.querySelectorAll('.req-op-chk').forEach(c=>c.checked=this.checked)"></th>
-      <th style="text-align:left">ID pieza</th><th>Rev.</th><th style="text-align:left">Tipo</th><th style="text-align:left">Material</th><th style="text-align:left">Acabado</th><th>Normal</th><th>Mirror</th></tr></thead><tbody>${
+      <th style="text-align:left">ID pieza</th><th>Fab.</th><th>Rev.</th><th style="text-align:left">Tipo</th><th style="text-align:left">Material</th><th style="text-align:left">Acabado</th><th>Normal</th><th>Mirror</th></tr></thead><tbody>${
     filas.map(it=>`<tr style="border-bottom:1px solid var(--border)"><td><input type="checkbox" class="req-op-chk" value="${esc(it.id)}" checked></td>
-      <td style="font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}</td><td style="text-align:center"><b>${esc(it.rev_plano||'')}</b></td>
+      <td style="font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}</td>
+      <td style="text-align:center;font-size:11px">${it.fabricacion==='Mixta'?`<span style="color:#6d28d9;font-weight:700" title="Pieza Mixta: también lleva Orden de Compra">Mixta</span>${(parseFloat(it.cantidad_comprada)||0)>0?'<div style="font-size:9px;color:#15803d">OC ✓</div>':''}`:'Interna'}</td><td style="text-align:center"><b>${esc(it.rev_plano||'')}</b></td>
       <td>${esc(it.description||'')}</td><td>${esc(it.material||'')}</td><td>${esc(it.acabado||'')}</td>
       <td style="text-align:center">${it.qty_normal ?? it.quantity ?? 1}</td><td style="text-align:center">${it.qty_mirror ?? 0}</td></tr>`).join('')}</tbody></table>`
-    : `<div style="padding:24px;text-align:center;color:var(--muted)">No hay piezas con Fabricación <b>Interna</b> en Solicitado.${otras?`<br><span style="font-size:11px">${otras} pieza(s) Solicitada(s) con otra fabricación: cámbiala a Interna en la tabla.</span>`:''}</div>`;
+    : `<div style="padding:24px;text-align:center;color:var(--muted)">No hay piezas con Fabricación <b>Interna</b> o <b>Mixta</b> por ordenar.${otras?`<br><span style="font-size:11px">${otras} pieza(s) Solicitada(s) con otra fabricación: cámbiala a Interna o Mixta en la tabla.</span>`:''}</div>`;
   document.getElementById('btn-req-op-go').disabled = !filas.length;
   if(!document.getElementById('req-op-fecha').value){ const d=new Date(Date.now()+14*864e5); document.getElementById('req-op-fecha').value=d.toISOString().slice(0,10); }
   document.getElementById('mo-req-op').classList.add('on');
@@ -9317,7 +9323,8 @@ async function reqManufGuardar(){
     const fallidos = new Set(errores.map(e=>e.id));
     Object.keys(_manufCambios).forEach(id=>{ if(!fallidos.has(id)) delete _manufCambios[id]; });
     if(errores.length) toast(`${r.guardados} pieza(s) guardadas; ${errores.length} con error: ` + errores.map(e=>`${e.part_number||e.id}: ${e.error}`).join(' · '), 'er', 12000);
-    else toast(`Cambios guardados ✓ (${r.guardados} pieza${r.guardados===1?'':'s'})`,'ok');
+    else toast(`Cambios guardados ✓ (${r.guardados} pieza${r.guardados===1?'':'s'})${(r.versiones||[]).length?` · nueva versión del BOM: v${r.versiones.join(', v')}`:''}`,'ok',6000);
+    if((r.versiones||[]).length) _reqCambios.version = Math.max(...r.versiones);   // rev191: mostrar la versión nueva
     await reqRenderTab();
   }catch(e){ toast('Error: '+e,'er'); reqManufBarra(); }
 }
@@ -9384,7 +9391,8 @@ function reqRenderManuf(){
     const revs = it.revisiones||[], ult = revs[revs.length-1];
     const hist = revs.slice(0,-1).reverse().map(r=>`<a href="/api/requisiciones/planos/${r.archivo_id}" target="_blank" title="${esc(r.filename)} · ${esc(String(r.fecha||'').slice(0,10))} · ${esc(r.usuario||'')}" style="font-size:10px;color:var(--muted);margin-left:4px">${esc(r.revision)}</a>`).join('');
     const stps = it.stp||[], stp = stps[stps.length-1];
-    const op = !!it.orden_produccion, bloqFab = reqCubierto(it)||op;
+    const op = !!it.orden_produccion, compM = it.fabricacion==='Mixta' && (parseFloat(it.cantidad_comprada)||0)>0, bloqFab = reqCubierto(it)||op||compM;
+    const faltaM = reqMixtaFalta(it);
     const st = reqManufValor(it,'status'), fab = reqManufValor(it,'fabricacion');
     const modSel = c => (_manufCambios[it.id] && c in _manufCambios[it.id]) ? 'manuf-mod' : '';
     return `<tr style="box-shadow:inset 4px 0 0 ${fg};${tinteM?`background:linear-gradient(90deg, ${tinteM} 0, transparent 60%)`:''}">
@@ -9404,8 +9412,9 @@ function reqRenderManuf(){
       <td style="text-align:center">${inp(it,'qty_mirror','52px','number', `min="0" step="1" ${op?'disabled title="En orden de producción"':''}`)}${revBox}</td>
       <td><select data-id="${esc(it.id)}" data-campo="fabricacion" onchange="reqManufStage(this)" class="${modSel('fabricacion')}" ${bloqFab?'disabled':''} style="font-size:11px;padding:4px 6px">
         <option value="" ${!fab?'selected':''}>—</option>${REQ_FABRICACION.map(f=>`<option ${fab===f?'selected':''}>${f}</option>`).join('')}</select></td>
-      <td><select data-id="${esc(it.id)}" data-campo="status" onchange="reqManufStage(this)" class="${modSel('status')}" ${reqCubierto(it)?`disabled title="Comprada al 100%: para cambiarla elimina o cancela la orden"`:(op?`disabled title="Lo controla la orden ${esc(it.orden_produccion)}"`:'')} style="font-size:11px;font-weight:600;padding:4px 6px;border:1px solid ${fg};border-radius:4px;background:${bg};color:${fg}">
-        ${REQ_MANUF_STATUS.map(s=>`<option ${st===s?'selected':''}>${s}</option>`).join('')}</select>${reqCubierto(it)?' 🔒':''}
+      <td><select data-id="${esc(it.id)}" data-campo="status" onchange="reqManufStage(this)" class="${modSel('status')}" ${reqCubierto(it)?`disabled title="Comprada al 100%: para cambiarla elimina o cancela la orden"`:(op?`disabled title="Lo controla la orden ${esc(it.orden_produccion)}"`:(compM?'disabled title="Pieza Mixta: lo controlan su OP y su OC"':''))} style="font-size:11px;font-weight:600;padding:4px 6px;border:1px solid ${fg};border-radius:4px;background:${bg};color:${fg}">
+        ${REQ_MANUF_STATUS.map(s=>`<option ${st===s?'selected':''}>${s}</option>`).join('')}</select>${reqCubierto(it)&&!faltaM.length?' 🔒':''}
+        ${it.fabricacion==='Mixta'&&(op||compM)?(faltaM.length?`<div style="font-size:9.5px;font-weight:700;color:#b45309" title="Pieza Mixta: queda abierta hasta tener Orden de Producción y Orden de Compra">Falta ${faltaM.join(' y ')}</div>`:'<div style="font-size:9.5px;color:#6d28d9" title="Pieza Mixta con ambas órdenes">OP y OC ✓</div>'):''}
         ${(it.compras||[]).length?`<div style="font-size:9px;color:#15803d">${(it.compras||[]).map(c=>esc(c.po_number)+(c.cantidad>1?' ×'+c.cantidad:'')).join(', ')}</div>`:''}
         ${it.orden_produccion?`<div style="font-size:10px"><a href="#" onclick="opAbrir('${esc(it.orden_produccion)}');return false" style="color:#1d4ed8">🏗 ${esc(it.orden_produccion)}</a></div>`:''}</td>
       <td style="white-space:nowrap;font-size:11px">${stp?`<a href="/api/requisiciones/stp/${stp.archivo_id}" title="${esc(stp.filename)} · ${esc(String(stp.fecha||'').slice(0,10))} · ${esc(stp.usuario||'')}" style="color:#1d4ed8">🧊 ${esc(stp.revision)}</a>${stps.length>1?` <span style="color:var(--muted);font-size:10px" title="${stps.map(x=>esc(x.revision)).join(', ')}">(${stps.length})</span>`:''}`:'<span style="color:var(--muted)">—</span>'}
@@ -9457,7 +9466,7 @@ const REQ_CAMBIO = {
   ausente:    {t:'Ya no viene',      fg:'#b91c1c', bg:'#fee2e2'},
   reaparece:  {t:'Reaparece',        fg:'#6d28d9', bg:'#ede9fe'},
 };
-const REQ_CAMPO = {quantity:'Cantidad', brand:'Marca', description:'Descripción', material:'Material', acabado:'Acabado', rev_plano:'REV'};
+const REQ_CAMPO = {quantity:'Cantidad', qty_normal:'Qty', qty_mirror:'Qty mirror', brand:'Marca', description:'Descripción', material:'Material', acabado:'Acabado', rev_plano:'REV'};
 function reqCargaSel(){ return reqCargas.find(c=>c.version===_reqCambios.version) || reqCargas[0] || null; }
 // Cambios de un renglón en la versión seleccionada → lista de acciones
 function reqCambiosItem(it, carga){
@@ -9487,7 +9496,7 @@ function reqCambiosPanelCompras(){
       <select onchange="_reqCambios.version=+this.value;_reqCambios.filtro='todos';reqRenderTable()" style="font-size:11px;padding:3px 6px">
         ${reqCargas.map(x=>`<option value="${x.version}" ${x.version===c.version?'selected':''}>v${x.version} · ${esc(fecha(x.fecha))} · ${esc(x.usuario||'')}</option>`).join('')}
       </select>
-      <span style="font-size:10.5px;color:var(--muted)" title="${esc(c.archivo||'')}">${esc(c.archivo||'')} · ${c.renglones_archivo||0} renglones en el archivo · ${r.iguales||0} sin cambio</span>
+      <span style="font-size:10.5px;color:var(--muted)" title="${esc(c.archivo||'')}">${c.origen==='edicion'?`✏️ Edición directa en el BOM · ${c.renglones_archivo||0} pieza(s) con cambio de cantidad`:`${esc(c.archivo||'')} · ${c.renglones_archivo||0} renglones en el archivo · ${r.iguales||0} sin cambio`}</span>
       <label style="margin-left:auto;font-size:11px;display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ${F==='cambios'?'checked':''} onchange="_reqCambios.filtro=this.checked?'cambios':'todos';reqRenderTable()"> Solo renglones con cambios (${total})</label>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${['nuevo','modificado','revision','diferencia','ausente','reaparece'].map(k=>chip(k, r[k])).join('')}
@@ -9626,23 +9635,23 @@ function reqOCInvalidar(){
   reqOCValidado=false; document.getElementById('btn-req-oc-go').disabled=true; reqOCCuenta(); }
 // Manufactura: solo piezas con Fabricación "Externa" en Solicitado; sin validación de Stock
 function reqOpenOCManuf(){
-  const filas = reqItems.filter(it=>it.fabricacion==='Externa' && it.status==='Solicitado' && reqPendiente(it)>0);
+  const filas = reqItems.filter(reqPuedeOCManuf);
   document.getElementById('req-oc-msg').innerHTML = '';
   document.getElementById('req-oc-filtro').value = '';
   document.getElementById('btn-req-oc-val').style.display='none';     // piezas por fabricar: no se buscan en Stock
   document.getElementById('btn-req-oc-go').textContent='Continuar a Orden de Compra';
-  document.getElementById('req-oc-ayuda').innerHTML='Piezas con Fabricación <b>Externa</b> en estatus <b>Solicitado</b>. Selecciona las que vas a mandar fabricar y la cantidad; en el siguiente paso eliges el proveedor y los precios.';
-  const otras = reqItems.filter(it=>it.fabricacion!=='Externa' && it.status==='Solicitado').length;
+  document.getElementById('req-oc-ayuda').innerHTML='Piezas con Fabricación <b>Externa</b> en estatus <b>Solicitado</b> y piezas <b>Mixtas</b> sin comprar (aunque ya tengan Orden de Producción). Selecciona las que vas a mandar fabricar y la cantidad; en el siguiente paso eliges el proveedor y los precios.';
+  const otras = reqItems.filter(it=>!['Externa','Mixta'].includes(it.fabricacion) && it.status==='Solicitado').length;
   document.getElementById('req-oc-list').innerHTML = filas.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px">
     <thead><tr style="color:var(--muted);font-size:10px;text-transform:uppercase"><th style="width:28px"><input type="checkbox" id="req-oc-todos" checked onchange="reqOCMarcarVisibles(this.checked)"></th>
       <th style="text-align:left">ID pieza</th><th>Rev.</th><th style="text-align:left">Tipo</th><th style="text-align:left">Material</th><th style="text-align:left">Acabado</th><th style="text-align:right">Normal</th><th style="text-align:right">Mirror (espejo)</th></tr></thead><tbody>${
     filas.map(it=>{ const p=reqPendiente(it); return `<tr id="req-oc-row-${esc(it.id)}" class="req-oc-row" data-search="${esc([it.part_number,it.description,it.material,it.acabado].join(' ').toLowerCase())}" style="border-bottom:1px solid var(--border)">
       <td><input type="checkbox" class="req-oc-chk" data-id="${esc(it.id)}" checked onchange="reqOCInvalidar()"></td>
-      <td style="font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}</td><td style="text-align:center"><b>${esc(it.rev_plano||'')}</b></td>
+      <td style="font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}${it.fabricacion==='Mixta'?` <span style="font-family:'DM Sans',sans-serif;font-size:9.5px;font-weight:700;color:#6d28d9" title="Pieza Mixta: también lleva Orden de Producción">Mixta${it.orden_produccion?' · OP ✓':''}</span>`:''}</td><td style="text-align:center"><b>${esc(it.rev_plano||'')}</b></td>
       <td>${esc(it.description||'')}</td><td>${esc(it.material||'')}</td><td>${esc(it.acabado||'')}</td>
       ${[['qn','qty_normal','comprado_normal'],['qm','qty_mirror','comprado_mirror']].map(([c,k,kc])=>{ const v=Math.max(0,(+(it[k] ?? (k==='qty_normal'?it.quantity:0))||0)-(+it[kc]||0));
         return `<td style="text-align:right"><input type="number" class="req-oc-${c}" data-id="${esc(it.id)}" min="0" value="${v}" style="width:64px;font-size:11px;padding:3px" onchange="reqOCInvalidar()"></td>`;}).join('')}</tr>`;}).join('')}</tbody></table>`
-    : `<div style="padding:24px;text-align:center;color:var(--muted)">No hay piezas con Fabricación <b>Externa</b> en estatus Solicitado.${otras?`<br><span style="font-size:11px">${otras} pieza(s) Solicitada(s) sin Fabricación Externa: cámbiala en la tabla para poder comprarlas.</span>`:''}</div>`;
+    : `<div style="padding:24px;text-align:center;color:var(--muted)">No hay piezas con Fabricación <b>Externa</b> o <b>Mixta</b> por comprar.${otras?`<br><span style="font-size:11px">${otras} pieza(s) Solicitada(s) sin Fabricación Externa o Mixta: cámbiala en la tabla para poder comprarlas.</span>`:''}</div>`;
   document.getElementById('mo-req-oc').classList.add('on');
   reqOCInvalidar();
   setTimeout(()=>document.getElementById('req-oc-filtro').focus(), 50);
@@ -11139,6 +11148,8 @@ async function openNewGPO() {
     const el = document.getElementById(id); if(el) el.value='';
   });
   { const sa=document.getElementById('gpo-po-sae-aviso'); if(sa) sa.innerHTML=''; }   // rev107
+  { const fe=document.getElementById('gpo-fecha-entrega'); if(fe) fe.value=''; gpoCotRefs=[]; gpoCotRender();          // rev193
+    const ci=document.getElementById('gpo-cot-input'); if(ci) ci.value=''; const cf=document.getElementById('gpo-cot-firmas'); if(cf){ cf.style.display='none'; cf.innerHTML=''; } }
   gpoClearCPOSuggest();
   // Reset moneda to USD
   document.getElementById('gpo-mon-usd').checked = true;
@@ -11620,6 +11631,67 @@ async function deleteIPO(year, clave) {
   } catch(e){toast('Error: '+e.message,'er');}
 }
 
+// ══ rev193: folios de cotización de referencia de la OC (manuales y de solicitudes de firma) ══
+let gpoCotRefs = [], _gpoFirmasCache = null;
+function gpoCotRender(){
+  const box = document.getElementById('gpo-cot-chips'); if(!box) return;
+  box.innerHTML = gpoCotRefs.length ? gpoCotRefs.map((c,i)=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:3px 8px;border-radius:12px;background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.3)">
+      ${c.solicitud_firma?`<span title="Solicitud de firma" style="font-size:10px;color:#6d28d9;font-weight:700">✍ ${esc(c.solicitud_firma)}</span>`:''}<b style="font-family:'DM Mono',monospace">${esc(c.folio)}</b>
+      <button type="button" onclick="gpoCotQuitar(${i})" title="Quitar" style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:13px;line-height:1;padding:0">×</button></span>`).join('')
+    : '<span style="font-size:11px;color:var(--muted)">Sin folios de referencia.</span>';
+}
+function gpoCotQuitar(i){ gpoCotRefs.splice(i,1); gpoCotRender(); gpoCotPintarFirmas(); }
+function gpoCotTiene(folio, sf){ return gpoCotRefs.some(c=>(sf && c.solicitud_firma===sf) || (!sf && !c.solicitud_firma && c.folio.toUpperCase()===folio.toUpperCase())); }
+function gpoCotAgregarTexto(silencioso){
+  const el = document.getElementById('gpo-cot-input'); if(!el) return;
+  const nuevos = el.value.split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean);
+  nuevos.forEach(f=>{ if(!gpoCotTiene(f,'')) gpoCotRefs.push({folio:f.slice(0,60), solicitud_firma:''}); });
+  el.value=''; if(nuevos.length || !silencioso) gpoCotRender();
+}
+async function gpoCotAbrirFirmas(){
+  const box = document.getElementById('gpo-cot-firmas');
+  if(box.style.display!=='none'){ box.style.display='none'; return; }
+  box.style.display=''; box.innerHTML='<div style="font-size:11px;color:var(--muted)">Cargando solicitudes de firma…</div>';
+  try{
+    const d = await fetch('/api/gpo/folios-firmas').then(r=>r.json());
+    if(d.error){ box.innerHTML=`<div style="color:var(--red);font-size:11px">${esc(d.error)}</div>`; return; }
+    _gpoFirmasCache = d.solicitudes||[];
+    const job = document.getElementById('gpo-job-unico')?.value||'';
+    box.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+        <input type="search" id="gpo-cot-fq" placeholder="Filtrar por folio, proveedor, Job, concepto…" oninput="gpoCotPintarFirmas()" style="flex:1;min-width:200px;font-size:11.5px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--inp)">
+        <label style="font-size:11px;display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="gpo-cot-fjob" ${job?'checked':''} onchange="gpoCotPintarFirmas()"> Solo Job ${esc(job||'seleccionado')}</label>
+        <label style="font-size:11px;display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="gpo-cot-faut" onchange="gpoCotPintarFirmas()"> Solo autorizadas</label>
+        <button type="button" class="btn-reload" style="font-size:11px" onclick="document.getElementById('gpo-cot-firmas').style.display='none'">Listo</button></div>
+      <div id="gpo-cot-flist" style="max-height:220px;overflow:auto"></div>`;
+    gpoCotPintarFirmas();
+  }catch(e){ box.innerHTML=`<div style="color:var(--red);font-size:11px">Error: ${esc(String(e))}</div>`; }
+}
+function gpoCotPintarFirmas(){
+  const L = document.getElementById('gpo-cot-flist'); if(!L || !_gpoFirmasCache) return;
+  const q = (document.getElementById('gpo-cot-fq')?.value||'').toLowerCase().split(/\s+/).filter(Boolean);
+  const job = document.getElementById('gpo-job-unico')?.value||'';
+  const soloJob = document.getElementById('gpo-cot-fjob')?.checked && job, soloAut = document.getElementById('gpo-cot-faut')?.checked;
+  const COL = {Autorizada:'#15803d', Pendiente:'#a16207', Rechazada:'#b91c1c'};
+  const filas = _gpoFirmasCache.filter(x=>(!soloJob || x.job===job) && (!soloAut || x.estatus==='Autorizada')
+      && q.every(w=>[x.id,x.folio,x.proveedor,x.job,x.concepto].join(' ').toLowerCase().includes(w)));
+  L.innerHTML = filas.length ? `<table style="width:100%;border-collapse:collapse;font-size:11.5px"><tbody>${filas.map(x=>{ const on = gpoCotTiene(x.folio||x.id, x.id);
+      return `<tr style="border-top:1px solid var(--border);cursor:pointer" onclick="gpoCotToggleFirma('${esc(x.id)}')">
+        <td style="width:22px"><input type="checkbox" ${on?'checked':''} onclick="event.stopPropagation();gpoCotToggleFirma('${esc(x.id)}')"></td>
+        <td style="white-space:nowrap;color:#6d28d9;font-weight:700">${esc(x.id)}</td>
+        <td style="font-family:'DM Mono',monospace;font-weight:700">${esc(x.folio||'— sin folio —')}</td>
+        <td>${esc(x.proveedor)}</td><td style="white-space:nowrap">${esc(x.job)}</td>
+        <td style="color:var(--muted2)">${esc(x.concepto)}</td>
+        <td style="text-align:right;white-space:nowrap">${x.monto!=null?'$'+Number(x.monto).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+esc(x.moneda):''}</td>
+        <td style="white-space:nowrap;font-weight:600;color:${COL[x.estatus]||'var(--muted)'}">${esc(x.estatus)}</td></tr>`; }).join('')}</tbody></table>`
+    : '<div style="font-size:11px;color:var(--muted);padding:6px">No hay solicitudes de firma con ese filtro.</div>';
+}
+function gpoCotToggleFirma(id){
+  const x = (_gpoFirmasCache||[]).find(s=>s.id===id); if(!x) return;
+  const i = gpoCotRefs.findIndex(c=>c.solicitud_firma===id);
+  if(i>=0) gpoCotRefs.splice(i,1); else gpoCotRefs.push({folio:x.folio||x.id, solicitud_firma:x.id});
+  gpoCotRender(); gpoCotPintarFirmas();
+}
+
 async function saveGPO() {
   if(!gpoSupplier){toast('Selecciona un proveedor','er');return;}
   if(!gpoItems.length){toast('Agrega al menos un item','er');return;}
@@ -11646,6 +11718,8 @@ async function saveGPO() {
       descuento_global_pct: gpoDescModo()==='total' ? (parseFloat(document.getElementById('gpo-desc-global').value)||0) : 0,
       notes:     document.getElementById('gpo-notes').value.trim(),
       po_sae:    (document.getElementById('gpo-po-sae')?.value||'').trim().toUpperCase(),   // rev107
+      fecha_entrega_estimada: document.getElementById('gpo-fecha-entrega')?.value || '',      // rev193
+      cotizaciones_ref: (gpoCotAgregarTexto(true), gpoCotRefs),
       iva_pct:   parseFloat(esquemaSel?.iva_trasladado)||0,
       esquema_tributario: esquemaSel || null,
       moneda,

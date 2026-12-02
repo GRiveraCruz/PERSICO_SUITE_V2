@@ -3617,7 +3617,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
   <div class="md" style="max-width:860px;width:min(860px,95vw)">
     <div class="mh"><h2>🏗 Nueva Orden de Producción</h2><button class="px" onclick="closeMo('mo-req-op')">Cerrar</button></div>
     <div class="mb2">
-      <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Piezas con Fabricación <b>Interna</b> en estatus <b>Solicitado</b> que no están en otra orden. Heredan Tipo, Material, Acabado, plano y cantidades.</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Piezas con Fabricación <b>Interna</b> en estatus <b>Solicitado</b> y piezas <b>Mixtas</b> (aunque ya tengan Orden de Compra) que no están en otra orden. Heredan Tipo, Material, Acabado, plano y cantidades.</div>
       <div id="req-op-list" style="max-height:44vh;overflow-y:auto">—</div>
       <div style="display:flex;gap:14px;margin-top:12px;flex-wrap:wrap">
         <label style="font-size:11px">Prioridad (1 = más urgente)<br><input type="number" id="req-op-prio" min="1" value="1" style="width:110px;padding:6px"></label>
@@ -8159,6 +8159,25 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
         <input type="text" id="gpo-po-sae" placeholder="Número de la orden en SAE" onblur="gpoSaeCheck()" oninput="this.value=this.value.toUpperCase()"
           style="width:100%;background:var(--inp);border:1px solid var(--border);border-radius:var(--r);color:var(--text);padding:8px 10px;font-size:12px;outline:none;margin-top:6px;font-family:'DM Mono',monospace">
         <div id="gpo-po-sae-aviso" style="font-size:11px;margin-top:4px"></div>
+      </div>
+
+      <!-- ── rev193: Fecha estimada de entrega ── -->
+      <div>
+        <div class="sl">Fecha estimada de entrega</div>
+        <input type="date" id="gpo-fecha-entrega" style="width:100%;background:var(--inp);border:1px solid var(--border);border-radius:var(--r);color:var(--text);padding:7px 10px;font-size:12px;outline:none;margin-top:6px">
+      </div>
+
+      <!-- ── rev193: Folio(s) de cotización de referencia ── -->
+      <div style="grid-column:1/-1">
+        <div class="sl">Folio(s) de cotización de referencia <span style="opacity:.5">(uno o varios)</span></div>
+        <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+          <input type="text" id="gpo-cot-input" placeholder="Escribe un folio y presiona Enter (puedes separar varios con coma)" onkeydown="if(event.key==='Enter'){event.preventDefault();gpoCotAgregarTexto();}"
+            style="flex:1;min-width:240px;background:var(--inp);border:1px solid var(--border);border-radius:var(--r);color:var(--text);padding:7px 10px;font-size:12px;outline:none">
+          <button type="button" class="btn-reload" onclick="gpoCotAgregarTexto()">＋ Agregar</button>
+          <button type="button" class="btn-reload" onclick="gpoCotAbrirFirmas()" title="Elegir folios de las solicitudes del Portal de firmas">✍ De solicitudes de firma</button>
+        </div>
+        <div id="gpo-cot-chips" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div>
+        <div id="gpo-cot-firmas" style="display:none;margin-top:6px;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--card,#fff)"></div>
       </div>
 
       <!-- ── NOTAS GENERALES ── -->

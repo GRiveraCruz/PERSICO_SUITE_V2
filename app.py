@@ -9134,7 +9134,7 @@ def _req_resumen_jobs(wip):
                 fr_reas.append(fr)
                 comp = float(r.get("cantidad_comprada") or 0)
                 if tipo == "manufactura":
-                    fr_ord.append(1.0 if r.get("status") in ("Comprado", "Orden interna", "Fabricado") else 0.0)
+                    fr_ord.append(1.0 if r.get("status") in ("Comprado", "Orden interna", "OP + OC", "Fabricado") else 0.0)
                 elif comp: fr_ord.append(min(1.0 - fr, comp / q) if q > 0 else 0.0)
                 else:    fr_ord.append((1.0 - fr) if r.get("status") == "Comprado" else 0.0)   # marcado a mano
                 fr_cub.append(min(1.0, fr + fr_ord[-1]))     # rev66: parte cubierta (reasignada + ordenada)
@@ -14815,6 +14815,11 @@ def _req_actualizar_renglon(row, data):
         if op and ((nuevo_status and nuevo_status != row.data.get("status")) or cambia_fab):
             return (f"Esta pieza está en la Orden de Producción {op}; su estatus y fabricación los "
                     "controla la orden (concluirla → Fabricado, cancelarla → Solicitado).")
+        if row.data.get("fabricacion") == "Mixta" and float(row.data.get("cantidad_comprada") or 0) > 0:   # rev192
+            if cambia_fab:
+                return "Esta pieza Mixta ya tiene orden de compra; su fabricación no se puede cambiar. Para cambiarla, elimina o cancela la orden."
+            if nuevo_status and nuevo_status != row.data.get("status"):
+                return "El estatus de una pieza Mixta lo controlan su Orden de Producción y su Orden de Compra."
         data.pop("quantity", None)       # en manufactura quantity = normal + mirror (no directa)
         if ("qty_normal" in data or "qty_mirror" in data) and op:
             return f"La pieza está en la Orden de Producción {op}; sus cantidades no se pueden cambiar."
@@ -14840,9 +14845,12 @@ def _req_actualizar_renglon(row, data):
             if fab and fab not in REQ_FABRICACION:
                 return f"Fabricación inválida. Debe ser: {', '.join(REQ_FABRICACION)}"
             if fab != row.data.get("fabricacion", ""):
+                era_mixta = row.data.get("fabricacion") == "Mixta"
                 row.data["fabricacion"] = fab
                 row.data["fabricacion_por"] = session.get("user", "")
                 row.data["fabricacion_fecha"] = datetime.datetime.now().isoformat()
+                if fab == "Mixta": _req_estatus_mixta(row.data, row)           # rev192
+                elif era_mixta: row.data.pop("mixta_falta", None)
         for campo in ("material", "acabado"):
             if campo in data: row.data[campo] = str(data[campo]).strip()
         nuevo_status = None           # ya se procesó arriba
@@ -14896,6 +14904,48 @@ def _req_actualizar_renglon(row, data):
             row.data[campo] = str(data[campo] or "").strip()[:2000]
     return None
 
+# ── rev191: cambio de cantidades directo en el BOM de Manufactura → nueva versión del BOM ──
+_REQ_QTY_CAMPOS = ("qty_normal", "qty_mirror", "quantity")
+
+def _req_qty(d):
+    return {k: float(d.get(k) or 0) for k in _REQ_QTY_CAMPOS}
+
+def _req_cambios_qty(antes, d):
+    """Cambios de cantidad entre el estado previo y el actual de un renglón (para la bitácora de versiones)."""
+    a, b = _req_qty(antes), _req_qty(d)
+    out = []
+    deriv = any(abs(a[k] - b[k]) > 1e-9 for k in ("qty_normal", "qty_mirror"))
+    for k in _REQ_QTY_CAMPOS:
+        if k == "quantity" and deriv: continue                      # quantity = normal + mirror: no se repite
+        if abs(a[k] - b[k]) > 1e-9:
+            out.append({"accion": "modificado", "part_number": d.get("part_number"), "description": d.get("description", ""),
+                        "campo": k, "de": a[k], "a": b[k]})
+    return out
+
+def _req_version_edicion(s, job, tipo, filas, user, ahora):
+    """filas: [(row, [cambios])]. Registra una versión nueva del BOM con origen «Edición directa en el BOM»
+    y marca cada renglón con los cambios de esa versión. Se llama dentro de la transacción, antes del commit."""
+    filas = [(r, c) for r, c in filas if c]
+    if not filas: return None
+    _pg_lock(s, f"req-carga:{job}:{tipo}")
+    version = (s.query(_orm.RequisicionCarga).filter(_orm.RequisicionCarga.job == job,
+                                                      _orm.RequisicionCarga.tipo == tipo).count()) + 1
+    cambios = []
+    for row, cs in filas:
+        d = row.data
+        for c in cs:
+            d.setdefault("cambios_carga", []).append({"version": version, "campo": c["campo"], "de": c["de"], "a": c["a"],
+                                                      "aplicado": True, "fecha": ahora, "usuario": user})
+        d.setdefault("cambios_cantidad", []).append({"de": "; ".join(f"{c['campo']} {c['de']:g}" for c in cs), "a": "; ".join(f"{c['campo']} {c['a']:g}" for c in cs),
+                                                     "fecha": ahora, "usuario": user, "origen": f"edición directa (v{version})"})
+        d["carga_version_edicion"] = version
+        _orm_flag_modified(row, "data")
+        cambios.extend(cs)
+    s.add(_orm.RequisicionCarga(job=job, tipo=tipo, version=version, data={
+        "version": version, "fecha": ahora, "usuario": user, "archivo": "Edición directa en el BOM", "origen": "edicion",
+        "renglones_archivo": len(filas), "resumen": {"modificado": len(filas)}, "cambios": cambios}))
+    return version
+
 @app.route("/api/requisiciones/<item_id>", methods=["PUT"])
 def api_requisiciones_update(item_id):
     if not can("create", "compras-requisicion"): return jsonify({"error": "Sin permiso"}), 403
@@ -14903,22 +14953,27 @@ def api_requisiciones_update(item_id):
         return jsonify({"error": "Este módulo requiere la base de datos — contacta a soporte."}), 400
     data = request.json or {}
     try:
-        s = _orm.get_session()
+        s = _sesion_propia()          # rev191: sesión propia — _req_bloqueo_cambio usa y cierra la compartida del hilo
         try:
-            row = s.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id == item_id).one_or_none()
+            row = s.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id == item_id).with_for_update().one_or_none()
             if not row:
                 return jsonify({"error": "Renglón no encontrado"}), 404
             _eb = _req_bloqueo_cambio(row, data)                        # rev151
             if _eb: return jsonify({"error": _eb, "bloqueado": True}), 423
+            antes = json.loads(json.dumps(row.data, default=str))
             err = _req_actualizar_renglon(row, data)
             if err: return jsonify({"error": err}), 400
-            row.data["updated_by"] = session.get("user", ""); row.data["updated_at"] = datetime.datetime.now().isoformat()
+            user, ahora = session.get("user", ""), datetime.datetime.now().isoformat()
+            row.data["updated_by"] = user; row.data["updated_at"] = ahora
             _orm_flag_modified(row, "data")
+            version = None
+            if row.tipo == "manufactura":                                # rev191
+                version = _req_version_edicion(s, row.job, row.tipo, [(row, _req_cambios_qty(antes, row.data))], user, ahora)
             s.commit()
             resultado = row.data
         finally:
             s.close()
-        return jsonify({"ok": True, "item": resultado})
+        return jsonify({"ok": True, "item": resultado, "version": version})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -14936,6 +14991,7 @@ def api_requisiciones_lote():
     user, ahora = session.get("user", ""), datetime.datetime.now().isoformat()
     s = _sesion_propia()
     guardados, errores = 0, []
+    por_bom, versiones = {}, []                                         # rev191
     try:
         for c in cambios:
             iid, campos = str(c.get("id") or ""), c.get("campos") or {}
@@ -14951,13 +15007,18 @@ def api_requisiciones_lote():
                 row.data = antes; errores.append({"id": iid, "part_number": antes.get("part_number"), "error": err}); continue
             row.data["updated_by"], row.data["updated_at"] = user, ahora
             _orm_flag_modified(row, "data"); guardados += 1
+            if row.tipo == "manufactura":                                # rev191: cantidades → versión nueva
+                cq = _req_cambios_qty(antes, row.data)
+                if cq: por_bom.setdefault((row.job, row.tipo), []).append((row, cq))
+        for (jb, tp), fl in por_bom.items():
+            versiones.append(_req_version_edicion(s, jb, tp, fl, user, ahora))
         s.commit()
     except Exception as e:
         s.rollback()
         return jsonify({"error": f"No se guardó nada: {e}"}), 500
     finally:
         s.close()
-    return jsonify({"ok": not errores, "guardados": guardados, "errores": errores})
+    return jsonify({"ok": not errores, "guardados": guardados, "errores": errores, "versiones": [v for v in versiones if v]})
 
 @app.route("/api/requisiciones/<item_id>", methods=["DELETE"])
 def api_requisiciones_delete(item_id):
@@ -14996,6 +15057,25 @@ def _req_cubierto(d):
     q = float(d.get("quantity") or 0)
     return q > 0 and float(d.get("cantidad_reasignada") or 0) + float(d.get("cantidad_comprada") or 0) >= q
 
+def _req_es_mixta(d):
+    return d.get("tipo") == "manufactura" and d.get("fabricacion") == "Mixta"
+
+def _req_estatus_mixta(d, row=None):
+    """rev192: pieza de Manufactura con Fabricación «Mixta»: lleva Orden de Producción Y Orden de Compra.
+    El estatus sale de las dos: ninguna → Solicitado · solo OP → Orden interna · solo OC → Comprado ·
+    ambas → OP + OC · OP concluida → Fabricado. La pieza queda abierta hasta tener las dos."""
+    op = bool(d.get("orden_produccion")); comp = float(d.get("cantidad_comprada") or 0) > 0
+    fin = d.get("op_estado") == "Fabricado"
+    if op and fin: nuevo = "Fabricado"
+    elif op and comp: nuevo = "OP + OC"
+    elif op: nuevo = "Orden interna"
+    elif comp: nuevo = "Comprado"
+    else: nuevo = "Solicitado"
+    d["mixta_falta"] = [x for x, ok in (("OP", op), ("OC", comp)) if not ok]
+    d["status"] = nuevo
+    if row is not None: row.status = nuevo
+    return nuevo
+
 def _req_aplicar_estatus(d, row=None):
     """Recalcula el estatus de un renglón a partir de sus cantidades (Cancelado no se toca):
       - cubierto al 100%        → "Comprado" (si hubo compra) o "Reasignado" (todo salió de Stock)
@@ -15005,6 +15085,8 @@ def _req_aplicar_estatus(d, row=None):
     st = d.get("status") or "Solicitado"
     if st == "Cancelado":
         return st
+    if _req_es_mixta(d):                                                # rev192
+        return _req_estatus_mixta(d, row)
     if st not in REQ_ESTATUS_AUTO:
         d["status_base"] = st
     base = d.get("status_base") or "Solicitado"
@@ -15150,7 +15232,7 @@ def _req_revert_po(po_number):
 # ══════════════════════════════════════════════════════════════════
 #  BOM DE MANUFACTURA — planos PDF
 # ══════════════════════════════════════════════════════════════════
-REQ_STATUS_MANUF = ("Solicitado", "Comprado", "Orden interna", "Fabricado")
+REQ_STATUS_MANUF = ("Solicitado", "Comprado", "Orden interna", "OP + OC", "Fabricado")   # rev192: OP + OC (piezas Mixtas)
 REQ_FABRICACION  = ("Interna", "Externa", "Mixta")
 PLANO_MAX_BYTES  = 25 * 1024 * 1024
 
@@ -15511,10 +15593,11 @@ def _op_sync_requisicion(s, rec, estado_pieza=None, desligar=False):
         d = row.data
         if desligar:
             if d.get("orden_produccion") == rec["folio"]:
-                d.pop("orden_produccion", None); d["status"] = "Solicitado"; row.status = "Solicitado"
+                d.pop("orden_produccion", None); d.pop("op_estado", None); d["status"] = "Solicitado"; row.status = "Solicitado"
         else:
             d["orden_produccion"] = rec["folio"]
-            if estado_pieza: d["status"] = estado_pieza; row.status = estado_pieza
+            if estado_pieza: d["status"] = estado_pieza; row.status = estado_pieza; d["op_estado"] = estado_pieza
+        if _req_es_mixta(d): _req_estatus_mixta(d, row)                 # rev192: conserva lo comprado
         d["status_por"], d["status_fecha"] = user, ahora
         row.data = d; _orm_flag_modified(row, "data")
 
@@ -15741,11 +15824,14 @@ def api_op_create():
             d = row.data
             if d.get("tipo") != "manufactura" or row.job != job:
                 return jsonify({"error": f"{d.get('part_number')} no pertenece al BOM de Manufactura del Job {job}"}), 400
-            if d.get("fabricacion") != "Interna":
-                return jsonify({"error": f"{d.get('part_number')}: solo piezas con Fabricación \"Interna\""}), 400
+            if d.get("fabricacion") not in ("Interna", "Mixta"):                 # rev192: también Mixta
+                return jsonify({"error": f"{d.get('part_number')}: solo piezas con Fabricación \"Interna\" o \"Mixta\""}), 400
             if d.get("orden_produccion"):
                 return jsonify({"error": f"{d.get('part_number')} ya está en la orden {d['orden_produccion']}"}), 400
-            if d.get("status") != "Solicitado":
+            if d.get("fabricacion") == "Mixta":
+                if d.get("status") not in ("Solicitado", "Comprado"):
+                    return jsonify({"error": f"{d.get('part_number')} está {d.get('status')}; no se puede ordenar"}), 400
+            elif d.get("status") != "Solicitado":
                 return jsonify({"error": f"{d.get('part_number')} está {d.get('status')}; solo se ordenan piezas Solicitadas"}), 400
             revs = d.get("revisiones") or []
             piezas.append({"req_item_id": i, "part_id": d.get("part_number"), "tipo": d.get("description", ""),
@@ -16464,6 +16550,38 @@ def api_gpo_set_sae(po_number):
             if cambio: po_save(y, recs)
     return jsonify({"ok": True, "po_sae": po_sae})
 
+def _gpo_cot_refs(lista):
+    """rev193: normaliza los folios de cotización de referencia de una OC (manuales o de solicitudes de firma)."""
+    out, vistos = [], set()
+    for x in (lista or [])[:30]:
+        if isinstance(x, str): x = {"folio": x}
+        if not isinstance(x, dict): continue
+        folio = re.sub(r"\s+", " ", str(x.get("folio") or "")).strip()[:60]
+        sf = str(x.get("solicitud_firma") or "").strip().upper()[:20]
+        if not re.match(r"^SF-\d+$", sf): sf = ""
+        if not folio and not sf: continue
+        k = (folio.upper(), sf)
+        if k in vistos: continue
+        vistos.add(k); out.append({"folio": folio or sf, "solicitud_firma": sf})
+    return out
+
+def _gpo_cot_refs_txt(rec):
+    return ", ".join(f"{c['folio']}" + (f" ({c['solicitud_firma']})" if c.get("solicitud_firma") and c["solicitud_firma"] != c["folio"] else "")
+                     for c in rec.get("cotizaciones_ref") or [])
+
+@app.route("/api/gpo/folios-firmas", methods=["GET"])
+def api_gpo_folios_firmas():
+    """rev193: folios de cotización de las solicitudes del Portal de firmas, para ligarlos a una OC."""
+    if not (can("create", "gpo") or can("view", "gpo") or is_admin()): return jsonify({"error": "Sin permiso"}), 403
+    try: L = _fp_get("solicitudes", []) or []
+    except Exception: L = []
+    out = [{"id": x.get("id"), "folio": x.get("folio_cotizacion") or "", "proveedor": x.get("proveedor") or "", "job": x.get("job") or "",
+            "concepto": x.get("concepto") or "", "monto": x.get("monto"), "moneda": x.get("moneda") or "", "estatus": x.get("estatus") or "",
+            "fecha": str(x.get("creado") or "")[:10]}
+           for x in L if x.get("estatus") != "Cancelada"]
+    out.sort(key=lambda r: str(r["id"]), reverse=True)
+    return jsonify({"solicitudes": out})
+
 @app.route("/api/gpo", methods=["POST"])
 def api_create_gpo():
     try:
@@ -16497,6 +16615,11 @@ def api_create_gpo():
             if dups:
                 return jsonify({"duplicado_sae": dups, "po_sae": po_sae,
                                 "error": f"El No. de PO de SAE {po_sae} ya está registrado en {', '.join(d['po_number'] for d in dups)}"}), 409
+        # rev193: fecha estimada de entrega y folios de cotización de referencia
+        fecha_entrega_est = str(data.get("fecha_entrega_estimada") or "").strip()[:10]
+        if fecha_entrega_est and not re.match(r"^\d{4}-\d{2}-\d{2}$", fecha_entrega_est):
+            return jsonify({"error": "Fecha estimada de entrega inválida"}), 400
+        cot_refs = _gpo_cot_refs(data.get("cotizaciones_ref"))
         # Renglones que vienen de Requisición de Compra: no se compra lo que hay en Stock
         # ni más de lo pendiente (pedido − reasignado − ya comprado).
         ligados = [it for it in items if it.get("req_item_id")]
@@ -16507,8 +16630,8 @@ def api_create_gpo():
             # solo se pueden comprar las marcadas con Fabricación "Externa".
             for it in [x for x in ligados if es_manuf(x)]:
                 f = filas[str(it["req_item_id"])]
-                if f.get("fabricacion") != "Externa":
-                    return jsonify({"error": f"{it.get('part_number')}: solo se compran piezas con Fabricación \"Externa\" (tiene \"{f.get('fabricacion') or 'sin definir'}\")"}), 400
+                if f.get("fabricacion") not in ("Externa", "Mixta"):            # rev192: también Mixta
+                    return jsonify({"error": f"{it.get('part_number')}: solo se compran piezas con Fabricación \"Externa\" o \"Mixta\" (tiene \"{f.get('fabricacion') or 'sin definir'}\")"}), 400
             en_stock = _req_en_stock([x for x in ligados if not es_manuf(x)])
             if en_stock:
                 return jsonify({"error": "Hay materiales con existencia en Stock; no se pueden comprar. Se quitaron de la orden: reasígnalos desde la requisición.",
@@ -16517,7 +16640,10 @@ def api_create_gpo():
                 f = filas.get(str(it["req_item_id"]))
                 if not f:
                     return jsonify({"error": f"El renglón de requisición de {it.get('part_number')} ya no existe"}), 400
-                if f.get("status") not in REQ_ESTATUS_REASIGNABLES:
+                if f.get("tipo") == "manufactura" and f.get("fabricacion") == "Mixta":   # rev192: Mixta con OP se puede comprar
+                    if f.get("status") == "Cancelado" or f["cantidad_pendiente"] <= 0:
+                        return jsonify({"error": f"{it.get('part_number')} ya está comprada por completo en la requisición"}), 400
+                elif f.get("status") not in REQ_ESTATUS_REASIGNABLES:
                     return jsonify({"error": f"{it.get('part_number')} ya está {f.get('status')} en la requisición"}), 400
                 if f.get("tipo") != "manufactura" and float(it.get("quantity") or 0) > f["cantidad_pendiente"]:
                     return jsonify({"error": f"{it.get('part_number')}: se piden {it.get('quantity')} pero solo quedan {f['cantidad_pendiente']:g} pendientes"}), 400
@@ -16596,6 +16722,8 @@ def api_create_gpo():
                 "created_by":    session.get("user",""),
                 "created_at":    now,
                 "po_sae":        po_sae,                                  # rev107
+                "fecha_entrega_estimada": fecha_entrega_est,               # rev193
+                "cotizaciones_ref": cot_refs,                              # rev193: [{folio, solicitud_firma}]
             }
             if po_sae and data.get("confirmar_duplicado_sae"):
                 rec["po_sae_duplicado_confirmado"] = {"por": session.get("user", ""), "fecha": now,
@@ -17556,6 +17684,8 @@ def api_gpo_pdf(po_number):
   {f'<div><span>CPO</span> <b>{rec["cpo"]}</b></div>' if rec.get("cpo") else ''}
   {f'<div><span>Esquema Tributario</span> <b>{rec["esquema_tributario"]["folio"]} — {rec["esquema_tributario"].get("nombre","")}</b></div>' if rec.get("esquema_tributario") else ''}
   <div><span>Solicitado por</span> <b>{rec.get('created_by','')}</b></div>
+  {f'<div><span>Entrega estimada</span> <b>{_html.escape(rec["fecha_entrega_estimada"])}</b></div>' if rec.get("fecha_entrega_estimada") else ''}
+  {f'<div><span>Cotización(es) de referencia</span> <b>{_html.escape(_gpo_cot_refs_txt(rec))}</b></div>' if rec.get("cotizaciones_ref") else ''}
   {f'<div><span>Notas</span> <b>{rec["notes"]}</b></div>' if rec.get("notes") else ''}
 </div>
 <table>
@@ -25985,6 +26115,7 @@ def _gpo_registrar_ipo(rec, po_items, now=None, fx_hoy=None):
             "subtotal_mxn": neto if moneda == "MXN" else round(neto * (fx_hoy or 1.0), 2),
             "estatus": "Emitida", "descuento_financiero": desc_fin, "pct_descuento": pct_ef, "fecha_recepcion": "",
             "gpo_number": po_number, "gpo_pdf": i == 0, "cpo": rec.get("cpo"), "po_sae": rec.get("po_sae"),
+            "fecha_entrega_estimada": rec.get("fecha_entrega_estimada") or "", "cotizaciones_ref": _gpo_cot_refs_txt(rec),   # rev193
             "part_number": it.get("part_number"), "description": it.get("description"),
             "quantity": it.get("quantity"), "unit_price": it.get("unit_price")})
     po_save(year, ipo_records)
@@ -27060,7 +27191,8 @@ def _oc_correo_proveedor(po, para):
               f"<p>{_html.escape(df.get('razon_social') or 'Persico')} le envía la orden de compra <b>{_html.escape(rec['po_number'])}</b>"
               f"{(' (SAE ' + _html.escape(rec['po_sae']) + ')') if rec.get('po_sae') else ''}. Puede verla e imprimirla en el botón de abajo.</p>"
               + _n_items(["No. parte", "Descripción", "Cant.", "Precio unit.", "Importe"], filas)
-              + _n_tabla([("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon))])
+              + _n_tabla([("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)),
+                          ("Entrega estimada", rec.get("fecha_entrega_estimada")), ("Cotización(es) de referencia", _gpo_cot_refs_txt(rec))])
               + (f"<p>Notas: {_html.escape(rec.get('notes'))}</p>" if rec.get("notes") else "")
               + "<p>Favor de confirmar de recibido y la fecha de entrega.</p>")
     ok, det = _correo_enviar_ya(para, f"Orden de compra {rec['po_number']} — {df.get('razon_social') or 'Persico'}",
@@ -27270,7 +27402,8 @@ def _n_gpo(d):
     filas = [(i.get("part_number"), i.get("description"), i.get("job"), i.get("quantity"), _n_money(i.get("unit_price"))) for i in rec.get("items") or []]
     notificar("orden_compra", f"Orden de compra {po} · {sup.get('nombre') or ''} · {_n_money(rec.get('total'), mon)}", "Orden de compra emitida",
               _n_tabla([("Orden", po), ("SAE", rec.get("po_sae")), ("Proveedor", sup.get("nombre")), ("Job", rec.get("job")),
-                        ("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)), ("Emitió", _n_quien())])
+                        ("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)),
+                        ("Entrega estimada", rec.get("fecha_entrega_estimada")), ("Cotización(es) de referencia", _gpo_cot_refs_txt(rec)), ("Emitió", _n_quien())])
               + _n_items(["No. parte", "Descripción", "Job", "Cant.", "Precio unit."], filas),
               {"url": f"{_notif_base_url()}/api/gpo/{po}/pdf", "texto": "Ver orden de compra"})
     b = request.get_json(silent=True) or {}
