@@ -22277,3 +22277,26 @@ function reqImprimirExistencias(){
   const w = window.open('', '_blank'); if(!w){ toast('Permite las ventanas emergentes para imprimir','er'); return; }
   w.document.open(); w.document.write(html); w.document.close();
 }
+
+// ── rev186: correo de notificaciones (estado, prueba y bitácora) ──
+async function correoAbrir(){
+  document.getElementById('mo-correo').classList.add('on');
+  const box = document.getElementById('correo-box'); box.textContent = 'Cargando…';
+  const d = await fetch('/api/correo/estado').then(r=>r.json()).catch(()=>({error:'Sin respuesta'}));
+  if(d.error){ box.innerHTML = `<span style="color:var(--red)">${esc(d.error)}</span>`; return; }
+  box.innerHTML = `<div style="padding:10px 12px;border-radius:8px;background:${d.configurado?'#ecfdf5':'#fef3c7'};font-size:13px">
+      ${d.configurado ? `✓ Configurado · proveedor <b>${esc(d.proveedor)}</b> · remitente <b>${esc(d.nombre)} &lt;${esc(d.remitente)}&gt;</b>`
+        : `⚠ Falta configurar. Define en las variables del servidor (Railway): <code>CORREO_API_KEY</code>, <code>CORREO_REMITENTE</code> y opcionalmente <code>CORREO_PROVEEDOR</code> (brevo por omisión), <code>CORREO_REMITENTE_NOMBRE</code>. Ver GUIA_CORREO.md.`}</div>
+    <div style="display:flex;gap:8px;margin:12px 0;align-items:flex-end"><div class="fi" style="flex:1;margin:0"><label>Enviar correo de prueba a</label><input id="correo-prueba" type="email" placeholder="tu@correo.com"></div>
+      <button class="btn btn-p" onclick="correoPrueba()">Enviar prueba</button></div>
+    <div style="font-weight:700;font-size:12px;margin:8px 0 4px">Últimos envíos</div>
+    <table class="tbl" style="width:100%;font-size:11.5px"><thead><tr><th>Fecha</th><th>Origen</th><th>Para</th><th>Asunto</th><th>Resultado</th></tr></thead><tbody>
+    ${(d.log||[]).map(x=>`<tr><td>${esc(String(x.fecha).replace('T',' '))}</td><td>${esc(x.origen||'')}</td><td>${esc((x.para||[]).join(', '))}</td><td>${esc(x.asunto)}</td>
+      <td style="color:${x.ok?'#15803d':'var(--red)'}">${x.ok?'✓ enviado':'✕ '+esc(String(x.error||'').slice(0,140))}</td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:12px">Sin envíos todavía</td></tr>'}</tbody></table>`;
+}
+async function correoPrueba(){
+  const para = document.getElementById('correo-prueba').value.trim(); if(!para){ toast('Escribe el correo','er'); return; }
+  const d = await apiCall('POST','/correo/prueba',{para});
+  if(d.error) toast('No se envió: '+d.error,'er',12000); else toast('Correo de prueba enviado a '+para,'ok');
+  correoAbrir();
+}

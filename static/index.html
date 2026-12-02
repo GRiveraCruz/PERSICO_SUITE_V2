@@ -622,6 +622,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
       <button class="nav-tab nav-group-btn" id="ng-config">Config ▾</button>
       <div class="nav-dropdown nav-dropdown-right">
         <button onclick="switchMenu('admin','ng-config')">Administrador</button>
+        <button onclick="correoAbrir()">Correo (notificaciones)</button>
       </div>
     </div>
   </div>
@@ -6331,6 +6332,11 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
     <div id="pci-res" style="font-size:12px;margin-top:6px"></div>
     <div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-p" onclick="pcImportarProyecto()">Importar</button></div>
   </div></div></div>
+
+<!-- rev186: correo -->
+<div class="mo" id="mo-correo" style="z-index:165"><div class="md" style="max-width:820px;width:calc(100% - 32px)">
+  <div class="mh"><h2>✉ Correo de notificaciones</h2><button class="px" onclick="closeMo('mo-correo')">Cerrar</button></div>
+  <div class="mb2"><div id="correo-box">Cargando…</div></div></div></div>
 
 <!-- ══ MODULE: Income Forecast (rev122) ══ -->
 <div class="module" id="mod-mgmt-income-forecast">

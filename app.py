@@ -952,6 +952,8 @@ def require_login():
         return None
     if request.path.startswith("/api/tareas/externo"):
         return None
+    if request.path == "/api/correo/externo":                       # rev186: correos del kiosco (X-Sync-Key)
+        return None
     if request.path == "/firmas" or request.path.startswith("/firmas/"):   # rev183: portal de firmas (usuarios propios)
         return None
     if not session.get("user"):
@@ -26544,6 +26546,8 @@ def fp_crear():
              "bitacora": [{"fecha": _fp_ahora(), "usuario": g.fp["usuario"], "evento": "Solicitud creada", "detalle": f"{len(firm)} firmante(s)"}],
              "notas_adicionales": []}
         L.append(s); _fp_set("solicitudes", L)
+    try: _fp_aviso_nueva(s)                                                     # rev186: correo a los firmantes
+    except Exception as e_: print(f"[FIRMAS] aviso: {e_}")
     return jsonify({"ok": True, "id": sid})
 
 def _fp_buscar(sid):
@@ -26607,6 +26611,9 @@ def fp_firmar(sid):
             s["estatus"] = "Autorizada"; s["cerrado"] = fecha
             s["bitacora"].append({"fecha": fecha, "usuario": "sistema", "evento": "Solicitud autorizada", "detalle": "Firmaron todos los firmantes"})
         _fp_set("solicitudes", L)
+    if s["estatus"] in ("Autorizada", "Rechazada"):
+        try: _fp_aviso_cierre(s)                                                # rev186: correo al solicitante
+        except Exception as e_: print(f"[FIRMAS] aviso: {e_}")
     return jsonify({"ok": True, "estatus": s["estatus"], "huella": huella})
 
 @app.route("/firmas/api/solicitudes/<sid>/nota", methods=["POST"])
@@ -26701,6 +26708,174 @@ def fp_hoja(sid):
     <div class="sub" style="margin-top:14px">Cada firma se confirmó con la contraseña personal del firmante. La firma electrónica es la huella SHA-256 de: folio, documento, monto, moneda, Job, firmante, decisión, fecha y nota.</div>
     </body></html>"""
     return Response(html, mimetype="text/html")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  rev186 — ENVÍO DE CORREOS por API HTTPS (sin el servidor de correo de la empresa)
+#  Proveedor transaccional: Brevo (por omisión), Resend, SendGrid o Postmark. Se usa su API por HTTPS
+#  (Railway puede bloquear el SMTP saliente). Variables del servidor:
+#    CORREO_PROVEEDOR = brevo | resend | sendgrid | postmark      (opcional, por omisión brevo)
+#    CORREO_API_KEY   = llave de API del proveedor
+#    CORREO_REMITENTE = correo remitente VERIFICADO en el proveedor (p. ej. notificaciones.persico@gmail.com)
+#    CORREO_REMITENTE_NOMBRE = nombre que verán los destinatarios (opcional, "Persico Suite")
+#    CORREO_RESPONDER_A = correo para respuestas (opcional)
+#  El kiosco envía sus correos a través de la Suite (POST /api/correo/externo con X-Sync-Key),
+#  así la llave solo vive en un servidor.
+# ══════════════════════════════════════════════════════════════════════════════
+_CORREO_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+
+def _correo_cfg():
+    return {"proveedor": (_os.environ.get("CORREO_PROVEEDOR") or "brevo").strip().lower(),
+            "api_key": (_os.environ.get("CORREO_API_KEY") or "").strip(),
+            "remitente": (_os.environ.get("CORREO_REMITENTE") or "").strip(),
+            "nombre": (_os.environ.get("CORREO_REMITENTE_NOMBRE") or "Persico Suite").strip(),
+            "responder_a": (_os.environ.get("CORREO_RESPONDER_A") or "").strip(),
+            "url": (_os.environ.get("CORREO_API_URL") or "").strip()}
+
+def _correo_listo():
+    c = _correo_cfg()
+    return bool(c["api_key"] and _CORREO_RE.match(c["remitente"]) and c["proveedor"] in ("brevo", "resend", "sendgrid", "postmark"))
+
+def _correo_log(ent):
+    try:
+        with lock:
+            if _orm and _orm.DB_ENABLED:
+                L = (_kpi_snap_get("correo:log").get("correo:log") or [])[-299:]; L.append(ent); _kpi_snap_set("correo:log", L)
+            else:
+                p_ = Path(_DATA) / "correo_log.json"
+                L = (json.loads(p_.read_text(encoding="utf-8")) if p_.exists() else [])[-299:]; L.append(ent)
+                p_.write_text(json.dumps(L, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        print(f"[CORREO] bitácora: {e}")
+
+def _correo_html(titulo, cuerpo_html, boton=None):
+    """Plantilla sencilla con la marca de Persico (compatible con clientes de correo)."""
+    b = ""
+    if boton and boton.get("url"):
+        b = (f'<p style="margin:22px 0"><a href="{_html.escape(boton["url"])}" style="background:#c8102e;color:#ffffff;text-decoration:none;'
+             f'padding:11px 20px;border-radius:6px;font-weight:bold;display:inline-block">{_html.escape(boton.get("texto") or "Abrir")}</a></p>')
+    return f"""<!DOCTYPE html><html><body style="margin:0;background:#f4f4f6;font-family:Arial,Helvetica,sans-serif;color:#1a1a2e">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f6;padding:24px 0"><tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e5e7eb">
+<tr><td style="background:#c8102e;color:#ffffff;padding:14px 22px;font-weight:bold;font-size:15px;letter-spacing:.5px">PERSICO</td></tr>
+<tr><td style="padding:22px"><h2 style="margin:0 0 12px;font-size:18px">{_html.escape(titulo)}</h2>
+<div style="font-size:14px;line-height:1.55">{cuerpo_html}</div>{b}</td></tr>
+<tr><td style="padding:12px 22px;background:#fafafa;color:#888;font-size:11px">Mensaje automático de Persico Suite. No respondas a este correo si no se indica un contacto.</td></tr>
+</table></td></tr></table></body></html>"""
+
+def _correo_enviar_ya(para, asunto, html, texto=None, origen=""):
+    """Envía en el momento. Regresa (ok, detalle)."""
+    import requests as _rq
+    c = _correo_cfg()
+    para = [p.strip() for p in (para if isinstance(para, (list, tuple)) else re.split(r"[,;]", str(para or ""))) if p and _CORREO_RE.match(p.strip())]
+    para = list(dict.fromkeys(para))[:50]
+    ent = {"fecha": datetime.datetime.now().isoformat(timespec="seconds"), "para": para, "asunto": asunto[:200], "origen": origen, "proveedor": c["proveedor"]}
+    if not para: ent.update(ok=False, error="Sin destinatarios válidos"); _correo_log(ent); return False, ent["error"]
+    if not _correo_listo():
+        ent.update(ok=False, error="Correo no configurado (CORREO_API_KEY / CORREO_REMITENTE)"); _correo_log(ent); return False, ent["error"]
+    texto = texto or re.sub(r"<[^>]+>", " ", html)
+    try:
+        if c["proveedor"] == "brevo":
+            body = {"sender": {"email": c["remitente"], "name": c["nombre"]}, "to": [{"email": p} for p in para],
+                    "subject": asunto, "htmlContent": html, "textContent": texto}
+            if c["responder_a"]: body["replyTo"] = {"email": c["responder_a"]}
+            r = _rq.post(c["url"] or "https://api.brevo.com/v3/smtp/email", json=body, timeout=20,
+                         headers={"api-key": c["api_key"], "accept": "application/json"})
+        elif c["proveedor"] == "resend":
+            body = {"from": f'{c["nombre"]} <{c["remitente"]}>', "to": para, "subject": asunto, "html": html, "text": texto}
+            if c["responder_a"]: body["reply_to"] = c["responder_a"]
+            r = _rq.post(c["url"] or "https://api.resend.com/emails", json=body, timeout=20, headers={"Authorization": f'Bearer {c["api_key"]}'})
+        elif c["proveedor"] == "sendgrid":
+            body = {"personalizations": [{"to": [{"email": p} for p in para]}], "from": {"email": c["remitente"], "name": c["nombre"]},
+                    "subject": asunto, "content": [{"type": "text/plain", "value": texto}, {"type": "text/html", "value": html}]}
+            if c["responder_a"]: body["reply_to"] = {"email": c["responder_a"]}
+            r = _rq.post(c["url"] or "https://api.sendgrid.com/v3/mail/send", json=body, timeout=20, headers={"Authorization": f'Bearer {c["api_key"]}'})
+        else:                                                                       # postmark
+            body = {"From": f'{c["nombre"]} <{c["remitente"]}>', "To": ",".join(para), "Subject": asunto, "HtmlBody": html, "TextBody": texto, "MessageStream": "outbound"}
+            if c["responder_a"]: body["ReplyTo"] = c["responder_a"]
+            r = _rq.post(c["url"] or "https://api.postmarkapp.com/email", json=body, timeout=20,
+                         headers={"X-Postmark-Server-Token": c["api_key"], "Accept": "application/json"})
+        ok = 200 <= r.status_code < 300
+        ent.update(ok=ok, http=r.status_code, error=None if ok else (r.text or "")[:400])
+    except Exception as e:
+        ok = False; ent.update(ok=False, error=f"No se pudo contactar al proveedor: {e}"[:400])
+    _correo_log(ent)
+    if not ok: print(f"[CORREO] ✗ {asunto} → {para}: {ent.get('error')}")
+    return ok, ent.get("error") or "enviado"
+
+def correo_enviar(para, asunto, html, texto=None, origen=""):
+    """Envío en segundo plano (no detiene la operación del usuario si el proveedor tarda o falla)."""
+    try: _thr_cache.Thread(target=_correo_enviar_ya, args=(para, asunto, html, texto, origen), daemon=True).start()
+    except Exception as e: print(f"[CORREO] {e}")
+
+@app.route("/api/correo/estado", methods=["GET"])
+def api_correo_estado():
+    if not is_admin(): return jsonify({"error": "Solo el administrador"}), 403
+    c = _correo_cfg()
+    if _orm and _orm.DB_ENABLED: L = _kpi_snap_get("correo:log").get("correo:log") or []
+    else:
+        p_ = Path(_DATA) / "correo_log.json"; L = json.loads(p_.read_text(encoding="utf-8")) if p_.exists() else []
+    return jsonify({"configurado": _correo_listo(), "proveedor": c["proveedor"], "remitente": c["remitente"], "nombre": c["nombre"],
+                    "api_key": bool(c["api_key"]), "log": list(reversed(L))[:100]})
+
+@app.route("/api/correo/prueba", methods=["POST"])
+def api_correo_prueba():
+    if not is_admin(): return jsonify({"error": "Solo el administrador"}), 403
+    para = str((request.json or {}).get("para") or "").strip()
+    if not _CORREO_RE.match(para): return jsonify({"error": "Escribe un correo válido"}), 400
+    ok, det = _correo_enviar_ya([para], "Prueba de correo — Persico Suite",
+                                _correo_html("Prueba de correo", f"<p>Si recibes este mensaje, el envío de correos de Persico Suite funciona.</p><p>Enviado por {_html.escape(session.get('user', ''))}.</p>"),
+                                origen="prueba")
+    return (jsonify({"ok": True}) if ok else (jsonify({"error": det}), 502))
+
+@app.route("/api/correo/externo", methods=["POST"])
+def api_correo_externo():
+    """Correos del kiosco de asistencia (server-to-server con X-Sync-Key)."""
+    if not _require_sync_key_permisos(): return jsonify({"error": "Llave inválida"}), 401
+    b = request.json or {}
+    asunto = str(b.get("asunto") or "").strip()[:200]
+    if not asunto: return jsonify({"error": "Falta el asunto"}), 400
+    cuerpo = b.get("html") or ("<p>" + _html.escape(str(b.get("texto") or "")).replace("\n", "<br>") + "</p>")
+    html = _correo_html(str(b.get("titulo") or asunto)[:200], cuerpo, b.get("boton"))
+    ok, det = _correo_enviar_ya(b.get("para") or [], asunto, html, b.get("texto"), origen="kiosco · " + str(b.get("origen") or "")[:60])
+    return (jsonify({"ok": True}) if ok else (jsonify({"error": det}), 502))
+
+# ── Avisos del Portal de firmas ──
+def _fp_url_portal():
+    base = (_os.environ.get("FIRMAS_URL") or "").strip().rstrip("/")
+    if base: return base
+    try: return request.host_url.rstrip("/").replace("http://", "https://") + "/firmas"
+    except Exception: return "/firmas"
+
+def _fp_correos(usuarios):
+    us = {x["usuario"]: x for x in _fp_usuarios()}
+    return [us[u]["email"] for u in usuarios if u in us and us[u].get("activo", True) and _CORREO_RE.match(str(us[u].get("email") or ""))]
+
+def _fp_aviso_nueva(s):
+    para = _fp_correos([f["usuario"] for f in s["firmantes"]])
+    if not para: return
+    e = _html.escape
+    cuerpo = (f"<p><b>{e(s.get('creado_por_nombre') or s['creado_por'])}</b> te pide autorizar una cotización.</p>"
+              f"<table cellpadding='4' style='font-size:14px'><tr><td style='color:#666'>Folio</td><td><b>{e(s['id'])}</b></td></tr>"
+              f"<tr><td style='color:#666'>Job</td><td>{e(s['job'])} · {e(s.get('cliente') or '')}</td></tr>"
+              f"<tr><td style='color:#666'>Proveedor</td><td>{e(s.get('proveedor') or '—')}</td></tr>"
+              f"<tr><td style='color:#666'>Folio de la oferta</td><td>{e(s.get('folio_cotizacion') or '—')}</td></tr>"
+              f"<tr><td style='color:#666'>Concepto</td><td>{e(s.get('concepto') or '—')}</td></tr>"
+              f"<tr><td style='color:#666'>Valor</td><td><b>${s['monto']:,.2f} {e(s['moneda'])}</b></td></tr></table>"
+              f"<p>Entra al portal para revisar la cotización y firmar con tu contraseña.</p>")
+    correo_enviar(para, f"Firma pendiente {s['id']} · Job {s['job']} · ${s['monto']:,.2f} {s['moneda']}",
+                  _correo_html("Tienes una cotización por autorizar", cuerpo, {"url": _fp_url_portal(), "texto": "Abrir portal de firmas"}), origen="firmas")
+
+def _fp_aviso_cierre(s):
+    us = [s["creado_por"]] + ([f["usuario"] for f in s["firmantes"]] if s["estatus"] == "Rechazada" else [])
+    para = _fp_correos(us)
+    if not para: return
+    e = _html.escape
+    rech = next((f for f in s["firmantes"] if f.get("decision") == "Rechazada"), None)
+    cuerpo = (f"<p>La solicitud <b>{e(s['id'])}</b> (Job {e(s['job'])}, {e(s.get('proveedor') or '')}, folio de oferta {e(s.get('folio_cotizacion') or '—')}, "
+              f"${s['monto']:,.2f} {e(s['moneda'])}) quedó <b style='color:{'#15803d' if s['estatus'] == 'Autorizada' else '#c8102e'}'>{e(s['estatus'].upper())}</b>.</p>"
+              + (f"<p>Rechazó <b>{e(rech['nombre'])}</b>: {e(rech.get('nota') or '')}</p>" if rech else "<p>Firmaron todos los firmantes.</p>"))
+    correo_enviar(para, f"{s['id']} {s['estatus']} · Job {s['job']}", _correo_html(f"Solicitud {s['estatus'].lower()}", cuerpo,
+                  {"url": _fp_url_portal(), "texto": "Ver en el portal"}), origen="firmas")
 
 if __name__ == "__main__":
     print("=" * 60)
