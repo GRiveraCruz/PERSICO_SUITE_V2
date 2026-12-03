@@ -268,6 +268,21 @@ function jobPopFilters(){
   pg.innerHTML='<option value="">Todos</option>'+pgs.map(p=>'<option'+(p===cpg?' selected':'')+'>'+esc(p)+'</option>').join('');
 }
 
+// rev195: reenviar la notificación de un Job, PT o SV (un PT/SV reenvía también la de cada uno de sus Jobs)
+async function notifReenviar(tipo, id, ev){
+  if(ev) ev.stopPropagation();
+  if(!id) return;
+  const extra = tipo==='job' ? '' : '\n\nTambién se reenviará la notificación de cada Job que le corresponde.';
+  if(!confirm(`¿Reenviar la notificación de ${tipo==='job'?'Job':tipo.toUpperCase()} ${id}?${extra}\n\nLa reciben los usuarios con el aviso «Creación de un Job, PT o SV» activo (los Project Managers solo si son PM del proyecto).`)) return;
+  try{
+    const d = await fetch('/api/notificaciones/reenviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tipo,id})}).then(r=>r.json());
+    if(d.error){ toast(d.error,'er'); return; }
+    const env = d.enviados||[], sin = d.sin_destinatarios||[];
+    if(!env.length){ toast('Nadie recibe este aviso: activa «Creación de un Job, PT o SV» y captura el correo en los perfiles','er',7000); return; }
+    toast(`Notificación reenviada ✓ (${env.join(', ')})${sin.length?` · sin destinatarios: ${sin.join(', ')}`:''}`,'ok',7000);
+  }catch(e){ toast('Error: '+e.message,'er'); }
+}
+
 function jobOpen(jobNum){
   const j=jobs.find(x=>x.job_number===jobNum);if(!j)return;
   jobCurrentJob=j;jobRender();
@@ -5868,7 +5883,8 @@ function ptRender() {
       <td style="font-size:11px;color:var(--muted2)">${esc(r.pm||'')}</td>
       <td style="white-space:normal;max-width:340px;min-width:160px"><div style="display:flex;flex-wrap:wrap;gap:3px">${(r.jobs||[]).map(j=>`<span style="display:inline-block;background:rgba(200,16,46,.12);color:var(--red);border-radius:4px;padding:1px 7px;font-family:'DM Mono',monospace;font-size:11px;white-space:nowrap">${esc(j)}</span>`).join('')}</div></td>
       <td style="font-size:11px;color:var(--muted);white-space:normal;max-width:260px">${esc(r.notes||'')}</td>
-      <td><button class="btn-reload" style="font-size:10px;padding:3px 9px;white-space:nowrap" onclick="pcAbrirDesdeLista('PT','${esc(r.pt_number)}',event)" title="Abrir la configuración del proyecto">⚙ Configurar</button></td>
+      <td style="white-space:nowrap"><button class="btn-reload" style="font-size:10px;padding:3px 9px;white-space:nowrap" onclick="pcAbrirDesdeLista('PT','${esc(r.pt_number)}',event)" title="Abrir la configuración del proyecto">⚙ Configurar</button>
+        <button class="btn-reload" style="font-size:10px;padding:3px 9px;white-space:nowrap" onclick="notifReenviar('pt','${esc(r.pt_number)}',event)" title="Reenviar la notificación de este PT y de sus ${(r.jobs||[]).length} Job(s)">✉ Reenviar</button></td>
     </tr>`).join('');
   document.getElementById('pt-count').textContent = `${rows.length} PT Numbers`;
 }
@@ -5877,6 +5893,7 @@ function ptOpenNew() {
   ptEditNum = null;
   document.getElementById('pt-new-title').textContent = 'Nuevo PT Number';
   document.getElementById('btn-pt-del').style.display = 'none';
+  { const bn=document.getElementById('btn-pt-notif'); if(bn) bn.style.display='none'; }
   document.getElementById('pt-new-num').value = '';
   document.getElementById('pt-new-num').disabled = false;
   document.getElementById('pt-new-pm').value = '';
@@ -5892,6 +5909,7 @@ function ptOpenEdit(pt_number) {
   ptEditNum = pt_number;
   document.getElementById('pt-new-title').textContent = 'Editar PT Number';
   document.getElementById('btn-pt-del').style.display = '';
+  { const bn=document.getElementById('btn-pt-notif'); if(bn) bn.style.display=''; }
   document.getElementById('pt-new-num').value = r.pt_number;
   document.getElementById('pt-new-num').disabled = true;
   document.getElementById('pt-new-pm').value = r.pm||'';
@@ -8545,7 +8563,8 @@ function svRender() {
       <td style="font-size:11px;color:var(--muted2)">${esc(r.pm||'')}</td>
       <td style="white-space:normal;max-width:340px;min-width:160px"><div style="display:flex;flex-wrap:wrap;gap:3px">${(r.jobs||[]).map(j=>`<span style="display:inline-block;background:rgba(200,16,46,.12);color:var(--red);border-radius:4px;padding:1px 7px;font-family:'DM Mono',monospace;font-size:11px;white-space:nowrap">${esc(j)}</span>`).join('')}</div></td>
       <td style="font-size:11px;color:var(--muted);white-space:normal;max-width:260px">${esc(r.notes||'')}</td>
-      <td><button class="btn-reload" style="font-size:10px;padding:3px 9px;white-space:nowrap" onclick="pcAbrirDesdeLista('SV','${esc(r.sv_number)}',event)" title="Abrir la configuración del proyecto">⚙ Configurar</button></td>
+      <td style="white-space:nowrap"><button class="btn-reload" style="font-size:10px;padding:3px 9px;white-space:nowrap" onclick="pcAbrirDesdeLista('SV','${esc(r.sv_number)}',event)" title="Abrir la configuración del proyecto">⚙ Configurar</button>
+        <button class="btn-reload" style="font-size:10px;padding:3px 9px;white-space:nowrap" onclick="notifReenviar('sv','${esc(r.sv_number)}',event)" title="Reenviar la notificación de este SV y de sus ${(r.jobs||[]).length} Job(s)">✉ Reenviar</button></td>
     </tr>`).join('');
   document.getElementById('sv-count').textContent = `${rows.length} SV Numbers`;
 }

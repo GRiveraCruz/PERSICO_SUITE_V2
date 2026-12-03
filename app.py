@@ -27132,17 +27132,48 @@ _NOTIF_NOMBRE = dict(NOTIF_TIPOS)
 def api_notif_tipos():
     return jsonify({"tipos": [{"clave": k, "nombre": n} for k, n in NOTIF_TIPOS], "correo_configurado": _correo_listo()})
 
-def _notif_destinatarios(tipo):
+def _notif_norm(x):
+    return re.sub(r"\s+", " ", str(x or "").strip().lower())
+
+def _notif_pm_claves(u, info):
+    """Nombres con los que un usuario aparece como PM: «Nombres de PM» de su perfil, su usuario y su nombre visible."""
+    ks = {_notif_norm(n) for n in (info.get("pm_names") or [])}
+    ks |= {_notif_norm(u), _notif_norm(info.get("name") or info.get("nombre") or info.get("display_name"))}
+    return {k for k in ks if k}
+
+def _notif_destinatarios(tipo, proyecto=None):
+    """proyecto: None = aviso que no es de un proyecto (todos los suscritos lo reciben).
+    Un conjunto de nombres de PM = aviso de proyecto: los usuarios con rol PROJECT MANAGER solo lo reciben si son
+    PM de ese proyecto (rev195); los demás perfiles suscritos lo reciben siempre."""
     try:
         auth = _load_auth(); users = users_load()
     except Exception as e:
         print(f"[NOTIF] usuarios: {e}"); return []
+    pms = {_notif_norm(p) for p in proyecto} if proyecto is not None else None
     out = []
     for u, info in users.items():
         if not (auth.get(u) or {}).get("active", True): continue
         mail = str(info.get("email") or "").strip()
-        if tipo in (info.get("notificaciones") or []) and _CORREO_RE.match(mail): out.append(mail)
+        if not (tipo in (info.get("notificaciones") or []) and _CORREO_RE.match(mail)): continue
+        if pms is not None:
+            rol = str(info.get("role") or "").upper()
+            if not rol:
+                try: rol = str(get_user_perms(u).get("role") or "").upper()
+                except Exception: rol = ""
+            if rol == "PROJECT MANAGER" and not (_notif_pm_claves(u, info) & pms): continue
+        out.append(mail)
     return list(dict.fromkeys(out))
+
+def _notif_pms_jobs(jobs):
+    """PM(s) de una lista de Jobs (campo «pm» de cada Job). Centros de costo u otros códigos no aportan PM."""
+    out = set()
+    for j in jobs or []:
+        j = str(j or "").strip().upper()
+        if not j: continue
+        try: pm = (read_meta(j) or {}).get("pm")
+        except Exception: pm = None
+        if pm: out.add(str(pm))
+    return out
 
 def _notif_base_url():
     base = (_os.environ.get("SUITE_PUBLIC_URL") or "").strip().rstrip("/")
@@ -27167,14 +27198,19 @@ def _notif_correo_usuario(*nombres):
         print(f"[NOTIF] correo usuario: {e}")
     return out
 
-def notificar(tipo, asunto, titulo, cuerpo_html, boton=None, directos=None):
-    """directos: correos que reciben el aviso siempre (p. ej. quien generó la salida), además de los suscritos."""
+def notificar(tipo, asunto, titulo, cuerpo_html, boton=None, directos=None, jobs=None, pms=None):
+    """directos: correos que reciben el aviso siempre (p. ej. quien generó la salida), además de los suscritos.
+    jobs / pms: Jobs y PMs del proyecto del aviso; con ellos los Project Managers solo reciben los de sus proyectos."""
     directos = [m for m in (directos or []) if m]
-    para = list(dict.fromkeys(directos + _notif_destinatarios(tipo)))
-    if not para: return
+    proyecto = None
+    if jobs is not None or pms is not None:
+        proyecto = {str(p) for p in (pms or []) if p} | _notif_pms_jobs(jobs)
+    para = list(dict.fromkeys(directos + _notif_destinatarios(tipo, proyecto)))
+    if not para: return []
     if boton is None: boton = {"url": _notif_base_url() or None, "texto": "Abrir Persico Suite"}
     pie = f"<p style='color:#888;font-size:11px;margin-top:18px'>Recibes este aviso porque tienes activada la notificación «{_html.escape(_NOTIF_NOMBRE.get(tipo, tipo))}» en tu perfil de Persico Suite, o porque el movimiento es tuyo.</p>"
     correo_enviar(para, asunto, _correo_html(titulo, cuerpo_html + pie, boton), origen="erp · " + tipo)
+    return para
 
 def _n_tabla(filas):
     """[(etiqueta, valor), …] → tabla de datos."""
@@ -27292,14 +27328,18 @@ def _n_quote_put(d):
 
 def _n_cpo(d):
     c = d.get("record") or {}
-    notificar("cpo_registrada", f"Venta registrada {c.get('po_number') or c.get('id')} · Job {c.get('job')} · {_n_money(c.get('value'))}", "Nueva venta (CPO)",
+    notificar("cpo_registrada", f"Venta registrada {c.get('po_number') or c.get('id')} · Job {c.get('job')} · {_n_money(c.get('value'))}", "Nueva venta (CPO)", jobs=[c.get("job")], pms=[c.get("pm")], cuerpo_html=
               _n_tabla([("CPO", c.get("id")), ("PO del cliente", c.get("po_number")), ("Job", c.get("job")), ("Cliente", c.get("customer") or c.get("customer_supplier")),
                         ("Valor", _n_money(c.get("value"))), ("Tipo", c.get("type_name")), ("PM", c.get("pm")), ("Registró", _n_quien())]))
 
-def _n_job(d):
-    notificar("job_creado", f"Nuevo Job {d.get('job_number')} · {d.get('customer') or ''}", "Nuevo Job",
+def _n_job(d, reenvio=False):
+    pre = "Reenvío · " if reenvio else ""
+    return notificar("job_creado", f"{pre}Job {d.get('job_number')} · {d.get('customer') or ''}" if reenvio else f"Nuevo Job {d.get('job_number')} · {d.get('customer') or ''}",
+              "Job (reenvío)" if reenvio else "Nuevo Job",
               _n_tabla([("Job", d.get("job_number")), ("Cliente", d.get("customer")), ("Descripción", d.get("description")), ("PM", d.get("pm")),
-                        ("Fecha de envío", d.get("ship_date")), ("Registró", _n_quien())]))
+                        ("PO del cliente", d.get("po_number") if reenvio else None), ("Estatus", d.get("status") if reenvio else None),
+                        ("Fecha de envío", d.get("ship_date")), ("Reenvió" if reenvio else "Registró", _n_quien())]),
+              jobs=[d.get("job_number")], pms=[d.get("pm")])
 
 def _n_award(d):
     """rev189: el flujo «Registrar Venta» (/api/workflow/award) crea CPO, Jobs y PT/SV en una sola llamada."""
@@ -27322,11 +27362,42 @@ def _n_award(d):
         x = next((y for y in regs if y.get(k) == ps["number"]), None)
         if x: _n_pt({"record": x}, ps["kind"].upper())
 
-def _n_pt(d, tipo):
+def _n_pt(d, tipo, reenvio=False):
     x = d.get("record") or {}; num = x.get("pt_number") or x.get("sv_number")
-    notificar("job_creado", f"Nuevo {tipo} {num} · {x.get('customer') or ''}", f"Nuevo {tipo}",
+    return notificar("job_creado", f"Reenvío · {tipo} {num} · {x.get('customer') or ''}" if reenvio else f"Nuevo {tipo} {num} · {x.get('customer') or ''}",
+              f"{tipo} (reenvío)" if reenvio else f"Nuevo {tipo}",
               _n_tabla([(tipo, num), ("Cliente", x.get("customer")), ("Programa", x.get("customer_program")), ("PM", x.get("pm")),
-                        ("Jobs", ", ".join(x.get("jobs") or [])), ("Notas", x.get("notes")), ("Registró", _n_quien())]))
+                        ("Jobs", ", ".join(x.get("jobs") or [])), ("Notas", x.get("notes")), ("Reenvió" if reenvio else "Registró", _n_quien())]),
+              jobs=list(x.get("jobs") or []), pms=[x.get("pm")])
+
+@app.route("/api/notificaciones/reenviar", methods=["POST"])
+def api_notif_reenviar():
+    """rev195: reenvía el aviso de un Job, PT o SV. Un PT/SV reenvía también el aviso de cada uno de sus Jobs."""
+    b = request.get_json(silent=True) or {}
+    tipo = str(b.get("tipo") or "").lower(); num = str(b.get("id") or "").strip().upper()
+    mod = {"job": "jobs", "pt": "pt", "sv": "sv"}.get(tipo)
+    if not mod or not num: return jsonify({"error": "Indica tipo (job, pt, sv) e id"}), 400
+    if not (is_admin() or can("view", mod) or can("view", "jobs")): return jsonify({"error": "Sin permiso"}), 403
+    if not _correo_listo(): return jsonify({"error": "El correo no está configurado (Config ▸ Correo)"}), 400
+    enviados, sin_dest = [], []
+    def _job(jn):
+        try: m = read_meta(jn) if job_exists(jn) else None
+        except Exception: m = None
+        if not m: sin_dest.append(f"{jn} (no existe)"); return
+        m = dict(m); m.setdefault("job_number", jn)
+        para = _n_job(m, reenvio=True)
+        (enviados if para else sin_dest).append(jn)
+    if tipo == "job":
+        _job(num)
+    else:
+        regs = pt_load() if tipo == "pt" else sv_load()
+        k = "pt_number" if tipo == "pt" else "sv_number"
+        x = next((y for y in regs if str(y.get(k) or "").upper() == num), None)
+        if not x: return jsonify({"error": f"No existe el {tipo.upper()} {num}"}), 404
+        para = _n_pt({"record": x}, tipo.upper(), reenvio=True)
+        (enviados if para else sin_dest).append(num)
+        for jn in x.get("jobs") or []: _job(str(jn).strip().upper())
+    return jsonify({"ok": True, "enviados": enviados, "sin_destinatarios": sin_dest})
 
 def _n_salida_tabla(x):
     return _n_items(["No. parte", "Marca", "Descripción", "Etiqueta", "Cantidad"],
@@ -27337,14 +27408,14 @@ def _n_salida(d):
     notificar("salida_generada", f"Salida de material {x.get('id')} · Job {x.get('job')} · {len(x.get('items') or [])} partida(s)", "Salida de material por surtir",
               _n_tabla([("Salida", x.get("id")), ("Job", x.get("job")), ("Solicitante", x.get("solicitante")), ("Fecha", x.get("fecha")), ("Generó", _n_quien())]) + _n_salida_tabla(x),
               {"url": f"{_notif_base_url()}/api/salida/{x.get('id')}/pdf", "texto": "Ver salida (PDF)"},
-              directos=_notif_correo_usuario(x.get("created_by") or _n_quien()))
+              directos=_notif_correo_usuario(x.get("created_by") or _n_quien()), jobs=[x.get("job")])
 
 def _n_surtida(d):
     x = d.get("record") or {}
     notificar("salida_surtida", f"Salida surtida {x.get('id')} · Job {x.get('job')}", "Salida de material surtida",
               _n_tabla([("Salida", x.get("id")), ("Job", x.get("job")), ("Solicitante", x.get("solicitante")), ("Surtió", x.get("surtido_by") or _n_quien()),
                         ("Fecha", str(x.get("surtido_at") or "")[:16].replace("T", " "))]) + _n_salida_tabla(x),
-              directos=_notif_correo_usuario(x.get("created_by") or x.get("solicitante")))   # salidas anteriores: por solicitante
+              directos=_notif_correo_usuario(x.get("created_by") or x.get("solicitante")), jobs=[x.get("job")])   # salidas anteriores: por solicitante
 
 def _n_cobro(d):
     o = d.get("orden") or {}; h = o.get("hito") or {}
@@ -27352,7 +27423,7 @@ def _n_cobro(d):
               _n_tabla([("Orden", o.get("oid")), ("Job", o.get("job")), ("PT/SV", o.get("ptsv")), ("Cliente", o.get("cliente")),
                         ("Hito", f"{h.get('nombre') or ''} {('(' + str(h.get('porcentaje')) + '%)') if h.get('porcentaje') else ''}".strip()),
                         ("PO del cliente", o.get("cpo_po_number")), ("Subtotal", _n_money(o.get("subtotal"), o.get("moneda"))),
-                        ("Total", _n_money(o.get("total"), o.get("moneda"))), ("Generó", _n_quien())]))
+                        ("Total", _n_money(o.get("total"), o.get("moneda"))), ("Generó", _n_quien())]), jobs=[o.get("job")])
 
 def _n_personal(d, previo=None):
     est, ant = d.get("estado") or "Activo", (previo or {}).get("estado") if previo is not None else None
@@ -27372,7 +27443,7 @@ def _n_op(d):
                         ("Entrega requerida", o.get("fecha_entrega")), ("Piezas", len(pz) or None), ("Generó", _n_quien())])
               + (_n_items(["Pieza", "Descripción", "Material", "Acabado", "Cant.", "Mirror"],
                           [(p.get("part_id") or p.get("part_number"), p.get("tipo") or p.get("description"), p.get("material"), p.get("acabado"),
-                            p.get("qty_normal", p.get("quantity")), p.get("qty_mirror")) for p in pz if isinstance(p, dict)]) if pz and isinstance(pz[0], dict) else ""))
+                            p.get("qty_normal", p.get("quantity")), p.get("qty_mirror")) for p in pz if isinstance(p, dict)]) if pz and isinstance(pz[0], dict) else ""), jobs=[o.get("job")])
 
 def _n_req(d):
     job = request.form.get("job"); tipo = request.form.get("tipo")
@@ -27385,7 +27456,7 @@ def _n_req(d):
     notificar("requisicion_carga", f"Requisición {nombre} · Job {job} · {'versión ' + str(d.get('version')) if d.get('version') else 'carga'}",
               "Requisición de compra subida" if (d.get("version") or 1) == 1 else "Requisición de compra actualizada",
               _n_tabla([("Job", job), ("BOM", nombre), ("Versión", d.get("version")), ("Renglones nuevos", d.get("agregados") or d.get("imported")),
-                        ("Cambios", det), ("Archivo", (request.files.get("file").filename if request.files.get("file") else None)), ("Subió", _n_quien())]))
+                        ("Cambios", det), ("Archivo", (request.files.get("file").filename if request.files.get("file") else None)), ("Subió", _n_quien())]), jobs=[job])
 
 def _n_req_planos(d):
     """rev189: BOM de Manufactura armado con planos PDF (/api/requisiciones/planos)."""
@@ -27398,7 +27469,7 @@ def _n_req_planos(d):
     notificar("requisicion_carga", f"Requisición Manufactura · Job {job} · {len(ok)} plano(s)",
               "Requisición de manufactura subida" if not revs else "Requisición de manufactura actualizada",
               _n_tabla([("Job", job), ("BOM", "Manufactura"), ("Piezas nuevas", nuevas or None), ("Revisiones / reemplazos", revs or None), ("Subió", _n_quien())])
-              + _n_items(["DETAIL#", "Rev.", "Movimiento", "Tipo", "Material", "Acabado"], filas))
+              + _n_items(["DETAIL#", "Rev.", "Movimiento", "Tipo", "Material", "Acabado"], filas), jobs=[job])
 
 def _n_req_lote(d):
     """rev189: «Guardar cambios» de la tabla de Manufactura (/api/requisiciones/lote)."""
@@ -27417,7 +27488,7 @@ def _n_req_lote(d):
         fl = [x for x in datos if x[0] == job and x[1] == tipo]
         notificar("requisicion_carga", f"Requisición {_NB.get(tipo, tipo)} actualizada · Job {job} · {len(fl)} renglón(es)", "Requisición de compra actualizada",
                   _n_tabla([("Job", job), ("BOM", _NB.get(tipo, tipo)), ("Renglones modificados", len(fl)), ("Guardó", _n_quien())])
-                  + _n_items(["No. parte / DETAIL#", "Descripción", "Cantidad"], [(x[2], x[3], x[4]) for x in fl[:200]]))
+                  + _n_items(["No. parte / DETAIL#", "Descripción", "Cantidad"], [(x[2], x[3], x[4]) for x in fl[:200]]), jobs=[job])
 
 def _n_gpo(d):
     po = d.get("po_number")
@@ -27430,7 +27501,8 @@ def _n_gpo(d):
                         ("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)),
                         ("Entrega estimada", rec.get("fecha_entrega_estimada")), ("Cotización(es) de referencia", _gpo_cot_refs_txt(rec)), ("Emitió", _n_quien())])
               + _n_items(["No. parte", "Descripción", "Job", "Cant.", "Precio unit."], filas),
-              {"url": f"{_notif_base_url()}/api/gpo/{po}/pdf", "texto": "Ver orden de compra"})
+              {"url": f"{_notif_base_url()}/api/gpo/{po}/pdf", "texto": "Ver orden de compra"},
+              jobs=sorted({str(j) for j in [rec.get("job")] + [i.get("job") for i in rec.get("items") or []] if j}))
     b = request.get_json(silent=True) or {}
     para = [p.strip() for p in re.split(r"[,;\s]+", str(b.get("correo_proveedor") or "")) if _CORREO_RE.match(p.strip())]
     if b.get("enviar_proveedor") and para:

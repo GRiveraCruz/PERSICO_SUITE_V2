@@ -1021,7 +1021,10 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
         <div style="font-size:16px;font-weight:800;color:var(--gold);font-family:'DM Mono',monospace" id="svp-num">—</div>
         <div style="font-size:13px;font-weight:600;color:var(--text);margin-top:2px" id="svp-cust">—</div>
       </div>
-      <button class="px" onclick="svClosePanel()">Cerrar</button>
+      <div style="display:flex;gap:6px;align-items:flex-start">
+        <button class="btn-reload" style="font-size:11px" onclick="notifReenviar('sv', document.getElementById('svp-num').textContent.trim())" title="Reenviar la notificación de este SV y de sus Jobs">✉ Reenviar notificación</button>
+        <button class="px" onclick="svClosePanel()">Cerrar</button>
+      </div>
     </div>
     <div class="ptabs">
       <button class="ptab on" onclick="svStab('det',this)">Detalles</button>
@@ -6598,7 +6601,10 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
       <div style="font-size:10px;color:var(--muted);margin-top:3px" id="jp-sub">—</div>
       <div style="font-size:13px;font-weight:600;color:var(--text);margin-top:2px" id="jp-cust">—</div>
     </div>
-    <button class="px" onclick="closePanel()">Cerrar</button>
+    <div style="display:flex;gap:6px;align-items:flex-start">
+      <button class="btn-reload" style="font-size:11px" onclick="notifReenviar('job', jobCurrentJob&&jobCurrentJob.job_number)" title="Reenviar la notificación de este Job">✉ Reenviar notificación</button>
+      <button class="px" onclick="closePanel()">Cerrar</button>
+    </div>
   </div>
   <div class="ptabs">
     <button class="ptab on" onclick="jStab('det',this)">Detalles</button>
@@ -7048,6 +7054,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
     </div>
     <div class="mf">
       <button class="btn btn-d" id="btn-pt-del" onclick="ptDelete()" style="display:none">Eliminar</button>
+      <button class="btn-reload" id="btn-pt-notif" onclick="notifReenviar('pt', ptEditNum)" style="display:none" title="Reenviar la notificación de este PT y de sus Jobs">✉ Reenviar notificación</button>
       <button class="btn btn-s" onclick="closeMo('mo-pt-new')">Cerrar</button>
       <button class="btn btn-p" onclick="ptSave()">Guardar</button>
     </div>
