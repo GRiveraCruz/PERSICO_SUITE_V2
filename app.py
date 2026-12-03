@@ -24472,28 +24472,52 @@ def _cc_reporte(cid, anio):
     personal = [{"tid": p.get("tid"), "nombre": p.get("nombre"), "area": p.get("area"), "estado": p.get("estado")}
                 for p in _load_personal() if str(p.get("centro_costo") or "").upper() == cid]
     tids_cc = {p["tid"] for p in personal}
-    # horas: las reportadas directo al centro de costo + las de ADMIN del personal asignado a él
+    # rev194: horas desde WORK HOURS (igual que el reporte por Job): las cargadas con Work Code = centro de costo,
+    # más las de ADMIN del personal asignado a él. Costo: cost_per_hour del registro (Sueldos y Salarios) o, si no
+    # trae, la tarifa de Hourly Rates del año. Antes se leían solo las del kiosco en vivo, y las horas capturadas o
+    # importadas en Work Hours no se reflejaban en el balance.
     horas = {"directas": 0.0, "admin_personal": 0.0, "detalle": {}}
+    anio_r = int(anio or datetime.date.today().year)
+    rate_map = {}
+    try: rate_map = {normalize_name(x["employee"]): float(x["rate"]) for x in load_rates(anio_r) if x.get("employee")}
+    except Exception: pass
+    nombres_cc = {normalize_name(p.get("nombre") or "") for p in personal if p.get("nombre")}
+    exportadas = set()                       # (empleado, fecha, código) que ya pasaron del kiosco a Work Hours
+    try:
+        for y in ([anio_r] if anio else (wh_available_years() or [])):
+            for r in wh_load(int(y)):
+                code = str(r.get("work_code") or "").strip().upper()
+                fecha = str(r.get("date_worked") or "")[:10]
+                if anio and fecha[:4] and fecha[:4] != str(anio): continue
+                emp = r.get("employee") or ""; ne = normalize_name(emp)
+                if r.get("ctrl_horas_report_key"): exportadas.add((ne, fecha, code))
+                if code == cid: k = "directas"
+                elif code == "ADMIN" and ne in nombres_cc: k = "admin_personal"
+                else: continue
+                h = float(r.get("hours") or 0)
+                rate = float(r["cost_per_hour"]) if r.get("cost_per_hour") is not None else rate_map.get(ne, 0.0)
+                horas[k] += h
+                d = horas["detalle"].setdefault(emp, {"directas": 0.0, "admin_personal": 0.0, "usd": 0.0, "sin_tarifa": False})
+                d[k] += h; d["usd"] += h * rate
+                if not rate: d["sin_tarifa"] = True
+    except Exception as e:
+        horas["error"] = "No se pudieron leer las horas de Work Hours"; print(f"[CC] work hours: {e}")
+    # Horas del kiosco que aún no se exportan a Work Hours: solo informativas (no suman al balance)
+    pend = {"horas": 0.0, "registros": 0}
     try:
         desde = f"{anio}-01-01" if anio else "2000-01-01"; hasta = f"{anio}-12-31" if anio else "2100-12-31"
-        rows = _ctrl_horas_rows(desde, hasta, None, None)
-        for r in rows:
+        for r in _ctrl_horas_rows(desde, hasta, None, None):
             job = str(r.get("job") or "").upper()
-            if job == cid: k = "directas"
-            elif job == "ADMIN" and r.get("tid") in tids_cc: k = "admin_personal"
-            else: continue
-            h = float(r.get("horas") or 0); horas[k] += h
-            d = horas["detalle"].setdefault(r.get("nombre") or r.get("tid") or "", {"directas": 0.0, "admin_personal": 0.0})
-            d[k] += h
+            if not (job == cid or (job == "ADMIN" and r.get("tid") in tids_cc)): continue
+            if (normalize_name(r.get("nombre") or ""), str(r.get("fecha") or "")[:10], job) in exportadas: continue
+            pend["horas"] += float(r.get("horas") or 0); pend["registros"] += 1
     except Exception as e:
-        horas["error"] = "No se pudieron leer las horas del kiosco de asistencia"; print(f"[CC] horas: {e}")
-    rate_map = {}
-    try: rate_map = {normalize_name(x["employee"]): float(x["rate"]) for x in load_rates(int(anio or datetime.date.today().year)) if x.get("employee")}
-    except Exception: pass
+        print(f"[CC] kiosco (pendientes): {e}")
     det = []
     for nombre, d in horas["detalle"].items():
-        rate = rate_map.get(normalize_name(nombre), 0.0); h = d["directas"] + d["admin_personal"]
-        det.append({"nombre": nombre, "directas": round(d["directas"], 2), "admin_personal": round(d["admin_personal"], 2), "rate": rate, "usd": round(h * rate, 2)})
+        h = d["directas"] + d["admin_personal"]
+        det.append({"nombre": nombre, "directas": round(d["directas"], 2), "admin_personal": round(d["admin_personal"], 2),
+                    "rate": round(d["usd"] / h, 2) if h else 0.0, "usd": round(d["usd"], 2), "sin_tarifa": d["sin_tarifa"]})
     det.sort(key=lambda x: -(x["directas"] + x["admin_personal"]))
     total_h = round(horas["directas"] + horas["admin_personal"], 2)
     mo_usd = round(sum(x["usd"] for x in det), 2)
@@ -24502,7 +24526,8 @@ def _cc_reporte(cid, anio):
     total = round(compras_usd + reas_usd + mo_usd, 2)
     return {"centro": cc, "anio": anio, "compras": {"renglones": len(compras), "usd": compras_usd, "detalle": compras},
             "reasignaciones": {"renglones": len(reas), "usd": reas_usd, "detalle": reas},
-            "horas": {"total": total_h, "directas": round(horas["directas"], 2), "admin_personal": round(horas["admin_personal"], 2), "mano_obra_usd": mo_usd, "detalle": det, "error": horas.get("error")},
+            "horas": {"total": total_h, "directas": round(horas["directas"], 2), "admin_personal": round(horas["admin_personal"], 2), "mano_obra_usd": mo_usd, "detalle": det, "error": horas.get("error"),
+                      "kiosco_pendiente": {"horas": round(pend["horas"], 2), "registros": pend["registros"]}},
             "personal": personal, "total_usd": total, "presupuesto_usd": float(cc.get("presupuesto_usd") or 0),
             "pct_presupuesto": round(total / float(cc["presupuesto_usd"]) * 100, 1) if cc.get("presupuesto_usd") else None}
 
