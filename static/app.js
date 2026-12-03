@@ -917,6 +917,7 @@ function quoteOpen(row){
   const refuseBtn = document.getElementById('btn-refuse-flow');
   if (awardBtn)  awardBtn.style.display  = (r.awarded && !r.refused && !r.cpo_registered) ? '' : 'none';
   if (refuseBtn) refuseBtn.style.display = (r.refused || r.cpo_registered) ? 'none' : '';
+  { const rv=document.getElementById('btn-revocar-flow'); if(rv) rv.style.display = ((r.awarded || r.cpo_registered) && !r.refused && (USER_PERMS?.is_admin || USER_PERMS?.permissions?.cpo==='full')) ? '' : 'none'; }   // rev196
   document.getElementById('q-dp').textContent='\\\\naspersico\\SALES MX\\GERC\\QUOTE REG\\'+r.qnum;
   qStab('det',document.querySelector('#q-panel .ptab'));
   openPanel('q-panel');
@@ -928,6 +929,44 @@ function qStab(name,btn){
   document.querySelectorAll('#q-panel .ptab').forEach(b=>{if(b.getAttribute('onclick').includes("'"+name+"'"))b.classList.add('on');});
   document.getElementById('qtab-'+name).classList.add('on');
   if(name==='doc'&&quoteCurrentRow!==null){const r=quotes.find(x=>x.row===quoteCurrentRow);if(r)qLoadFiles(r.qnum);}
+}
+
+// ══ rev196: revocar venta registrada y asignación (awarded) ══
+async function quoteRevocarAbrir(){
+  if(quoteCurrentRow===null) return;
+  const r = quotes.find(x=>x.row===quoteCurrentRow); if(!r) return;
+  const d = await fetch(`/api/workflow/revocar/${quoteCurrentRow}`).then(x=>x.json());
+  if(d.error){ toast(d.error,'er'); return; }
+  document.getElementById('rv-qnum').textContent = d.qnum;
+  const fmtv = v => '$'+Number(v||0).toLocaleString('en-US',{minimumFractionDigits:2});
+  const li = a => a.length ? '<ul style="margin:4px 0 8px 18px;padding:0">'+a.map(x=>`<li>${x}</li>`).join('')+'</ul>' : '<div style="color:var(--muted);margin:4px 0 8px">— ninguno —</div>';
+  const ptsv = [...d.pts.map(p=>({...p,k:'PT'})), ...d.svs.map(p=>({...p,k:'SV'}))];
+  document.getElementById('rv-detalle').innerHTML = `
+    <div style="margin-bottom:8px">Se deshará lo que hizo <b>Registrar Venta</b> para esta cotización:</div>
+    <b>Cotización</b>${li([`${esc(d.qnum)}: deja de estar asignada (awarded) y sin venta registrada; vuelve a quedar abierta`])}
+    <b>Venta(s) registrada(s) — se eliminan</b>${li(d.cpos.map(c=>`<span style="font-family:'DM Mono',monospace">${esc(c.po_number||c.id)}</span> · ${fmtv(c.value)} · ${c.year}`))}
+    <b>Jobs — se envían a la Papelera de Jobs (recuperables)</b>${li(d.jobs.map(j=>`<span style="font-family:'DM Mono',monospace">${esc(j)}</span>`))}
+    <b>PT / SV</b>${li(ptsv.map(p=>`${p.k} <span style="font-family:'DM Mono',monospace">${esc(p.numero)}</span> — ${p.propio && p.jobs.every(j=>d.jobs.includes(j)) ? 'se elimina (se creó con esta venta)' : 'se le retiran los Jobs de esta venta'}`))}
+    ${d.bloqueos.length?`<div style="background:#fee2e2;border:1px solid #fca5a5;color:#991b1b;border-radius:8px;padding:8px 10px;margin-top:6px"><b>No se puede revocar todavía.</b> Los Jobs ya tienen movimientos:${li(d.bloqueos.map(esc))}Cancela o mueve esos movimientos y vuelve a intentarlo.</div>`
+      :`<div style="background:#fef3c7;border:1px solid #fcd34d;color:#92400e;border-radius:8px;padding:8px 10px;margin-top:6px">Queda registro de la revocación en la cotización (quién, cuándo y motivo).</div>`}`;
+  document.getElementById('rv-form').style.display = d.bloqueos.length ? 'none' : '';
+  document.getElementById('rv-btn').style.display = d.bloqueos.length ? 'none' : '';
+  document.getElementById('rv-motivo').value=''; document.getElementById('rv-pass').value='';
+  document.getElementById('mo-revocar').classList.add('on');
+}
+async function quoteRevocar(){
+  const motivo = document.getElementById('rv-motivo').value.trim(), password = document.getElementById('rv-pass').value;
+  if(motivo.length<5){ toast('Escribe el motivo de la revocación','er'); return; }
+  if(!password){ toast('Confirma con tu contraseña','er'); return; }
+  const btn = document.getElementById('rv-btn'); btn.disabled = true;
+  try{
+    const d = await fetch('/api/workflow/revocar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q_row:quoteCurrentRow, motivo, password})}).then(x=>x.json());
+    if(d.error){ toast(d.error,'er',8000); return; }
+    closeMo('mo-revocar'); closePanel();
+    toast(`Revocada ${d.qnum} ✓ · ${d.cpos.length} venta(s) y ${d.jobs.length} Job(s) eliminados`,'ok',7000);
+    if(typeof loadQuotes==='function') await loadQuotes();
+  }catch(e){ toast('Error: '+e.message,'er'); }
+  finally{ btn.disabled = false; }
 }
 
 async function quoteSave(){

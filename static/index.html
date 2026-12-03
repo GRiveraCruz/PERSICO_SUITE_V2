@@ -6593,6 +6593,22 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
 <!-- ════════════════════════ SHARED OVERLAY ════════════════════════ -->
 <div class="ov" id="ov" onclick="closePanel()"></div>
 
+<!-- rev196: Revocar venta / asignación -->
+<div class="mo" id="mo-revocar">
+  <div class="md" style="max-width:620px">
+    <div class="mh"><h2>↩ Revocar venta y asignación · <span id="rv-qnum" style="font-family:'DM Mono',monospace;color:var(--gold)"></span></h2><button class="px" onclick="closeMo('mo-revocar')">Cerrar</button></div>
+    <div class="mb2">
+      <div id="rv-detalle" style="font-size:12.5px"></div>
+      <div id="rv-form">
+        <div class="fi" style="margin-top:10px"><label>Motivo de la revocación *</label><textarea id="rv-motivo" rows="2" placeholder="Ej. el cliente canceló el pedido / se registró por error"></textarea></div>
+        <div class="fi"><label>Confirma con tu contraseña *</label><input type="password" id="rv-pass" autocomplete="current-password"></div>
+      </div>
+    </div>
+    <div class="mf"><button class="btn btn-s" onclick="closeMo('mo-revocar')">Cancelar</button>
+      <button class="btn btn-d" id="rv-btn" onclick="quoteRevocar()">Revocar</button></div>
+  </div>
+</div>
+
 <!-- ════════════════════════ JOB PANEL ════════════════════════ -->
 <aside class="panel" id="j-panel">
   <div class="ph">
@@ -6770,6 +6786,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
       <button class="btn btn-p" onclick="quoteSave()" style="flex:1">Guardar</button>
     </div>
     <button id="btn-award-flow" onclick="quoteAwardFlow()" style="display:none;width:100%;background:rgba(39,174,96,.22);border:1px solid rgba(39,174,96,.55);color:#1f8a4c;border-radius:var(--r);padding:8px;font-size:12px;font-weight:700;cursor:pointer">Registrar Venta</button>
+    <button id="btn-revocar-flow" onclick="quoteRevocarAbrir()" style="display:none;width:100%;background:rgba(217,119,6,.14);border:1px solid rgba(217,119,6,.55);color:#b45309;border-radius:var(--r);padding:8px;font-size:12px;font-weight:700;cursor:pointer" title="Deshacer la venta registrada y la asignación del proyecto">↩ Revocar venta / asignación</button>
     <button id="btn-refuse-flow" onclick="quoteRefuseFlow()" style="width:100%;background:rgba(200,16,46,.16);border:1px solid rgba(200,16,46,.5);color:#a80d24;border-radius:var(--r);padding:8px;font-size:12px;font-weight:700;cursor:pointer">Rechazar Cotización</button>
   </div>
 </aside>

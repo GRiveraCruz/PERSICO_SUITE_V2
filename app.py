@@ -12335,6 +12335,183 @@ def api_workflow_award():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+# ══ rev196: REVOCAR el registro de venta y la asignación (awarded) de una cotización ══════════════
+def _award_vinculos(qnum):
+    """Todo lo que creó «Registrar Venta» para una cotización: CPOs, Jobs y PT/SV (por q_number)."""
+    qn = str(qnum or "").strip().upper()
+    cpos = []
+    for y in (cpo_available_years() or []):
+        for c in cpo_load(y):
+            if str(c.get("q_number") or "").strip().upper() == qn: cpos.append((int(y), c))
+    cpo_ids = {c.get("id") for _, c in cpos}
+    jobs = sorted({j["job_number"] for j in (scan_jobs() or [])
+                   if str(j.get("q_number") or "").strip().upper() == qn or (j.get("cpo_id") and j.get("cpo_id") in cpo_ids)})
+    pts = [r for r in pt_load() if str(r.get("q_number") or "").strip().upper() == qn or set(map(str, r.get("jobs") or [])) & set(jobs)]
+    svs = [r for r in sv_load() if str(r.get("q_number") or "").strip().upper() == qn or set(map(str, r.get("jobs") or [])) & set(jobs)]
+    return cpos, jobs, pts, svs
+
+def _award_actividad(jobs, cpo_ids):
+    """Movimientos posteriores que impiden revocar (compras, horas, requisiciones, salidas, cobros…)."""
+    js = {str(j).upper() for j in jobs}; out = []
+    def add(txt): out.append(txt)
+    try:
+        n = sum(1 for y in (po_available_years() or []) for r in po_load(y) if str(r.get("entregar_a") or "").strip().upper() in js)
+        if n: add(f"{n} renglón(es) de Purchase Orders")
+    except Exception: pass
+    try:
+        n = sum(1 for g_ in gpo_load() if g_.get("estatus") != "Cancelada" and
+                ({str(g_.get("job") or "").upper()} | {str(i.get("job") or "").upper() for i in g_.get("items") or []}) & js)
+        if n: add(f"{n} orden(es) de compra")
+    except Exception: pass
+    try:
+        n = 0
+        for y in (wh_available_years() or []):
+            n += sum(1 for r in wh_load(int(y)) if str(r.get("work_code") or "").strip().upper() in js)
+        if n: add(f"{n} registro(s) de Work Hours")
+    except Exception: pass
+    try:
+        n = sum(1 for r in salida_load() if str(r.get("job") or "").upper() in js)
+        if n: add(f"{n} salida(s) de material")
+    except Exception: pass
+    try:
+        n = sum(1 for o in (_load_catalog("ordenes_cobro") or []) if str(o.get("job") or "").upper() in js or o.get("cpo_id") in cpo_ids)
+        if n: add(f"{n} orden(es) de cobro")
+    except Exception: pass
+    try:
+        n = sum(1 for o in reassign_load() for it in o.get("items") or [] if str(it.get("job") or "").upper() in js)
+        if n: add(f"{n} reasignación(es) de inventario")
+    except Exception: pass
+    if _orm and _orm.DB_ENABLED and js:
+        try:
+            s_ = _sesion_propia()
+            try:
+                n = s_.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.job.in_(list(js))).count()
+                if n: add(f"{n} renglón(es) de requisición de compra")
+                n = s_.query(_orm.OrdenProduccion).filter(_orm.OrdenProduccion.job.in_(list(js))).count()
+                if n: add(f"{n} orden(es) de producción")
+            finally:
+                s_.close()
+        except Exception as e:
+            print(f"[REVOCAR] actividad DB: {e}")
+    try:
+        for c in projcfg_load():
+            for j in c.get("jobs") or []:
+                if str(j.get("job_number") or "").upper() in js and any(t.get("cumplido") or t.get("orden_cobro") for t in j.get("terminos_pago") or []):
+                    add(f"Configurar Proyecto {c.get('ptsv')}: hito(s) de cobro cumplidos en {j.get('job_number')}")
+    except Exception: pass
+    return out
+
+def _revocar_permiso():
+    return is_admin() or can("delete", "cpo")
+
+@app.route("/api/workflow/revocar/<int:q_row>", methods=["GET"])
+def api_workflow_revocar_preview(q_row):
+    if not _revocar_permiso(): return jsonify({"error": "Solo el Administrador o quien tenga control total de Ventas (CPO) puede revocar"}), 403
+    quotes = _load_quotes()
+    if q_row < 0 or q_row >= len(quotes): return jsonify({"error": "Cotización no encontrada"}), 404
+    q = quotes[q_row]
+    cpos, jobs, pts, svs = _award_vinculos(q.get("qnum"))
+    act = _award_actividad(jobs, {c.get("id") for _, c in cpos})
+    return jsonify({"qnum": q.get("qnum"), "awarded": bool(q.get("awarded")), "cpo_registered": bool(q.get("cpo_registered")),
+                    "cpos": [{"id": c.get("id"), "po_number": c.get("po_number"), "value": c.get("value"), "year": y, "job": c.get("job")} for y, c in cpos],
+                    "jobs": jobs,
+                    "pts": [{"numero": r.get("pt_number"), "propio": str(r.get("q_number") or "").upper() == str(q.get("qnum")).upper(),
+                             "jobs": r.get("jobs") or []} for r in pts],
+                    "svs": [{"numero": r.get("sv_number"), "propio": str(r.get("q_number") or "").upper() == str(q.get("qnum")).upper(),
+                             "jobs": r.get("jobs") or []} for r in svs],
+                    "bloqueos": act})
+
+@app.route("/api/workflow/revocar", methods=["POST"])
+def api_workflow_revocar():
+    """Deshace «Registrar Venta»: quita el awarded, borra la(s) CPO(s), los Jobs (a la papelera de Jobs, recuperables)
+    y los PT/SV que se crearon para la cotización (o saca los Jobs de un PT/SV existente). Se bloquea si los Jobs ya
+    tienen movimientos (compras, horas, requisiciones, salidas, cobros…). Queda registro en la cotización."""
+    if not _revocar_permiso(): return jsonify({"error": "Solo el Administrador o quien tenga control total de Ventas (CPO) puede revocar"}), 403
+    data = request.get_json(silent=True) or {}
+    motivo = str(data.get("motivo") or "").strip()[:500]
+    if len(motivo) < 5: return jsonify({"error": "Escribe el motivo de la revocación"}), 400
+    if not _check_login(session.get("user", ""), str(data.get("password") or "")):
+        return jsonify({"error": "Contraseña incorrecta"}), 401
+    q_row = int(data.get("q_row", -1))
+    user, ahora = session.get("user", ""), datetime.datetime.now().isoformat(timespec="seconds")
+    with lock:
+        quotes = _load_quotes()
+        if q_row < 0 or q_row >= len(quotes): return jsonify({"error": "Cotización no encontrada"}), 404
+        q = quotes[q_row]; qn = q.get("qnum")
+        if not (q.get("awarded") or q.get("cpo_registered")): return jsonify({"error": f"La cotización {qn} no está asignada ni tiene venta registrada"}), 400
+        cpos, jobs, pts, svs = _award_vinculos(qn)
+        act = _award_actividad(jobs, {c.get("id") for _, c in cpos})
+        if act:
+            return jsonify({"error": "No se puede revocar: los Jobs " + ", ".join(jobs) + " ya tienen movimientos — " + "; ".join(act)
+                                     + ". Cancela o mueve esos movimientos primero.", "bloqueos": act}), 409
+        respaldo = {"fecha": ahora, "por": user, "motivo": motivo,
+                    "cpos": [c for _, c in cpos], "jobs": {}, "pt_sv": []}
+        # 1) CPO(s)
+        for y in sorted({y for y, _ in cpos}):
+            ids = {c.get("id") for yy, c in cpos if yy == y}
+            cpo_save(y, [c for c in cpo_load(y) if c.get("id") not in ids])
+        # 2) PT / SV
+        js = set(jobs)
+        for kind, load, save, key in (("PT", pt_load, pt_save, "pt_number"), ("SV", sv_load, sv_save, "sv_number")):
+            regs = load(); cambio = False; nuevos = []
+            for r in regs:
+                if str(r.get("q_number") or "").upper() == str(qn).upper() or set(map(str, r.get("jobs") or [])) & js:
+                    resto = [j for j in (r.get("jobs") or []) if str(j) not in js]
+                    propio = str(r.get("q_number") or "").upper() == str(qn).upper()
+                    respaldo["pt_sv"].append({"tipo": kind, "registro": dict(r), "accion": "eliminado" if (propio and not resto) else "jobs retirados"})
+                    cambio = True
+                    if propio and not resto: continue
+                    r = dict(r); r["jobs"] = resto
+                nuevos.append(r)
+            if cambio: save(nuevos)
+        # 2b) Configurar Proyecto: se retiran los Jobs (y la configuración si se queda sin Jobs)
+        try:
+            cfgs = projcfg_load(); nuevos = []; cambio = False
+            for c in cfgs:
+                resto = [j for j in (c.get("jobs") or []) if str(j.get("job_number") or "").upper() not in js]
+                if len(resto) != len(c.get("jobs") or []):
+                    cambio = True; respaldo.setdefault("projcfg", []).append(dict(c))
+                    if not resto: continue
+                    c = dict(c); c["jobs"] = resto
+                nuevos.append(c)
+            if cambio: projcfg_save(nuevos)
+        except Exception as e:
+            print(f"[REVOCAR] projcfg: {e}")
+        # 3) Jobs → papelera de Jobs (recuperables desde Jobs ▸ Papelera)
+        pap = _jobs_papelera_load()
+        for jn in jobs:
+            try: meta = read_meta(jn)
+            except Exception: meta = {}
+            respaldo["jobs"][jn] = meta
+            pap.append({"job_number": jn, "meta": meta, "referencias": {}, "eliminado": ahora, "eliminado_por": user,
+                        "motivo": f"Revocación de {qn}: {motivo}"})
+        _jobs_papelera_save(pap)
+        for jn in jobs:
+            if _orm and _orm.DB_ENABLED:
+                try:
+                    s_ = _orm.get_session()
+                    try: s_.query(_orm.Job).filter(_orm.Job.job_number == jn).delete(); s_.commit()
+                    finally: s_.close()
+                except Exception as e:
+                    print(f"[REVOCAR] job {jn}: {e}")
+            _job_mover_carpeta(jn, a_papelera=True)
+        # 4) Cotización
+        quotes = _load_quotes(); q = quotes[q_row]
+        q["awarded"] = False; q["cpo_registered"] = False
+        q.pop("award_date", None)
+        q.setdefault("revocaciones", []).append({k: respaldo[k] for k in ("fecha", "por", "motivo")} |
+                                               {"cpos": [c.get("id") for c in respaldo["cpos"]], "jobs": list(respaldo["jobs"].keys()),
+                                                "pt_sv": [f'{x["tipo"]} {x["registro"].get("pt_number") or x["registro"].get("sv_number")} ({x["accion"]})' for x in respaldo["pt_sv"]]})
+        _save_quotes(quotes)
+        try:
+            hist = _load_catalog("revocaciones_venta") or []
+            hist.append({"qnum": qn, **respaldo}); _save_catalog("revocaciones_venta", hist)
+        except Exception as e:
+            print(f"[REVOCAR] respaldo: {e}")
+    print(f"[REVOCAR] {qn} por {user}: CPOs {[c.get('id') for _, c in cpos]} · Jobs {jobs}")
+    return jsonify({"ok": True, "qnum": qn, "cpos": [c.get("id") for _, c in cpos], "jobs": jobs,
+                    "pt_sv": [f'{x["tipo"]} {x["registro"].get("pt_number") or x["registro"].get("sv_number")} ({x["accion"]})' for x in respaldo["pt_sv"]]})
+
 @app.route("/api/workflow/refuse", methods=["POST"])
 def api_workflow_refuse():
     """Marca una cotización como REFUSED con motivo opcional."""
