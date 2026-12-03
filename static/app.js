@@ -216,28 +216,42 @@ function jobFiltered(){
   }).sort((a,b)=>{
     const {key,dir}=sortState.jobs;
     if(key==='job_number'){const[am,as_]=(a.job_number||'0-0').split('-').map(Number);const[bm,bs_]=(b.job_number||'0-0').split('-').map(Number);return dir*(am!==bm?am-bm:as_-bs_);}
+    if(key==='created_at') return dir*jCreado(a).localeCompare(jCreado(b));   // rev197
     let av=a[key]||'',bv=b[key]||'';
     if(typeof av==='number')return dir*(av-bv);
     return dir*String(av).localeCompare(String(bv));
   });
 }
 
+// rev197: fecha de creación del Job (solo lectura para todos los usuarios)
+function jCreado(j){ return String(j.created_at||'').slice(0,10) || String(j.created_at_alta||'').slice(0,10); }
+function jCreadoHTML(j){
+  const f = String(j.created_at||'').slice(0,10);
+  if(f) return `<td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--muted2);white-space:nowrap" title="Creado ${esc(String(j.created_at).replace('T',' ').slice(0,16))}">${esc(f)}</td>`;
+  const a = String(j.created_at_alta||'').slice(0,10);
+  if(a) return `<td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--muted);font-style:italic;white-space:nowrap" title="Este Job no tiene fecha de creación registrada; se muestra la fecha en que se dio de alta en la base de datos">${esc(a)}*</td>`;
+  return '<td style="color:var(--muted)" title="Sin fecha de creación registrada">—</td>';
+}
+
 function jobRender(){
   const rows=jobFiltered();const tb=document.getElementById('j-tb');
   const isViewOnly = USER_PERMS && !USER_PERMS.is_admin && (USER_PERMS.permissions?.['jobs']||'none') === 'view';
-  const colspan = isViewOnly ? 4 : 11;
+  const colspan = isViewOnly ? 5 : 12;
   if(!rows.length){tb.innerHTML=`<tr><td colspan="${colspan}"><div class="es"><span class="ei">📋</span><br>Sin resultados</div></td></tr>`;return;}
   tb.innerHTML=rows.map(j=>{
     const noMeta=!j.created_at&&!j.customer;
     const sel=jobCurrentJob?.job_number===j.job_number?' sel':'';
+    const creado = jCreadoHTML(j);
     if(isViewOnly) return`<tr class="${noMeta?'no-meta':''}${sel}" onclick="jobOpen('${j.job_number}')">
       <td><span class="tjob">${j.job_number}</span></td>
+      ${creado}
       <td style="font-weight:600;color:var(--text)">${esc(j.customer||'—')}</td>
       <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;color:var(--muted2)">${esc(j.description||(noMeta?'Sin datos':'—'))}</td>
       <td style="color:var(--muted2);font-size:11px">${jShortPM(j.pm)}</td>
     </tr>`;
     return`<tr class="${noMeta?'no-meta':''}${sel}" onclick="jobOpen('${j.job_number}')">
       <td><span class="tjob">${j.job_number}</span></td>
+      ${creado}
       <td style="font-weight:600;color:var(--text)">${esc(j.customer||'—')}</td>
       <td style="max-width:210px;overflow:hidden;text-overflow:ellipsis;color:var(--muted2)">${esc(j.description||(noMeta?'Sin datos':'—'))}</td>
       <td style="color:var(--muted2);font-size:11px">${jShortPM(j.pm)}</td>
@@ -287,7 +301,7 @@ function jobOpen(jobNum){
   const j=jobs.find(x=>x.job_number===jobNum);if(!j)return;
   jobCurrentJob=j;jobRender();
   document.getElementById('jp-job').textContent=j.job_number;
-  document.getElementById('jp-sub').textContent=j.subindex_label||jSubLabel(j.subindex||'00');
+  document.getElementById('jp-sub').textContent=(j.subindex_label||jSubLabel(j.subindex||'00')) + (jCreado(j)?` · Creado ${jCreado(j)}${j.created_at?'':' (alta en la base)'}`:'');
   document.getElementById('jp-cust').textContent=j.customer||'Sin datos';
   document.getElementById('je-cust').value=j.customer||'';
   document.getElementById('je-pm').value=j.pm||'';

@@ -667,7 +667,12 @@ def scan_jobs():
         try:
             s = _orm.get_session()
             try:
-                result = [r.data for r in s.query(_orm.Job).order_by(_orm.Job.id.asc()).all()]
+                result = []
+                for r in s.query(_orm.Job).order_by(_orm.Job.id.asc()).all():
+                    d = r.data
+                    if not str(d.get("created_at") or "").strip() and r.created_at:   # rev197: Jobs sin fecha → alta en la base
+                        d = dict(d); d["created_at_alta"] = r.created_at.isoformat()
+                    result.append(d)
                 # rev137: Jobs con su job_info.json en disco pero sin renglón en la tabla (p. ej. si
                 # la base se restauró de un respaldo anterior) se vuelven a mostrar y a sincronizar
                 try:
@@ -1097,6 +1102,7 @@ def api_update_job(job_number):
             if not job_exists(job_number):
                 return jsonify({"error": "Job no encontrado"}), 404
             meta = read_meta(job_number)
+            # rev197: la fecha de creación no se edita (no está en la lista de campos editables)
             for k in ["customer","pm","description","product_group","product_subgroup",
                       "revenue","estimated_cost","po_number","ship_date","closing_date",
                       "approval_fc","status","notes"]:
