@@ -15812,12 +15812,18 @@ def _mstock_mov(s, job, pieza, normal, mirror, tipo, folio, nota=""):
     en el almacén de manufactura y registra el movimiento. Crea el registro si no existe."""
     job = str(job).strip().upper(); pid = str(pieza.get("part_id") or pieza.get("part_number") or "").strip().upper()
     clave = f"{job}|{pid}"
-    row = s.query(_orm.ManufStock).filter(_orm.ManufStock.clave == clave).one_or_none()
+    # rev198: la sesión no hace autoflush; si en la misma operación ya se creó el registro de esta pieza
+    # (p. ej. una OC con renglón NORMAL y renglón MIRROR de la misma pieza) se reutiliza en vez de insertar
+    # otro con la misma clave (UniqueViolation en manuf_stock.clave).
+    row = next((o for o in s.new if isinstance(o, _orm.ManufStock) and o.clave == clave), None)
+    if row is None:
+        row = s.query(_orm.ManufStock).filter(_orm.ManufStock.clave == clave).one_or_none()
     ahora, user = datetime.datetime.now().isoformat(), session.get("user", "")
     if row is None:
         d = {"clave": clave, "job": job, "part_id": pid, "qty_normal": 0.0, "qty_mirror": 0.0,
              "ingresado_normal": 0.0, "ingresado_mirror": 0.0, "movimientos": [], "created_at": ahora}
         row = _orm.ManufStock(clave=clave, job=job, data=d); s.add(row)
+        s.flush()
     d = row.data
     info = {"tipo": pieza.get("tipo") or pieza.get("description"), "material": pieza.get("material"),
             "acabado": pieza.get("acabado"), "rev_plano": pieza.get("rev_plano"), "archivo_id": pieza.get("archivo_id")}
@@ -19100,20 +19106,7 @@ def api_create_ingreso():
             if not ing_items:
                 return jsonify({"error": "Ningún item con cantidad > 0"}), 400
 
-            ingresos = ingreso_load()
-            rec = {
-                "id":         _folio_libre("WI", {str(r.get("id") or "") for r in ingresos}),   # rev113
-                "tipo":       tipo,
-                "po_number":  po_num,
-                "recibe":     session.get("user",""),   # always the logged user
-                "items":      ing_items,
-                "created_by": session.get("user",""),
-                "fecha":      now[:10],
-                "created_at": now,
-            }
-            ingresos.append(rec)
-            ingreso_save(ingresos)
-
+            # ── rev198: primero las piezas del BOM de Manufactura (transacción propia); si fallan no se guarda el ingreso.
             # ── Piezas del BOM de Manufactura compradas con GPO → Almacén de Piezas de
             #    Manufactura (Normal primero hasta lo requerido, el resto Mirror).
             manuf_ok = []
@@ -19125,8 +19118,9 @@ def api_create_ingreso():
                 if ligados:
                     s_m = _orm.get_session()
                     try:
+                        _pg_lock(s_m, f"ingreso|{po_num}")
                         for it in ing_items:
-                            rid = ligados.get(it["part_number"].upper())
+                            rid = variantes.get((it["part_number"].upper(), it.get("variante") or "")) or ligados.get(it["part_number"].upper())
                             if not rid: continue
                             rr = s_m.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id == str(rid)).one_or_none()
                             if rr is None or rr.data.get("tipo") != "manufactura": continue
@@ -19149,8 +19143,28 @@ def api_create_ingreso():
                             rr.data = d; _orm_flag_modified(rr, "data")
                             manuf_ok.append(it["part_number"].upper())
                         s_m.commit()
+                    except Exception as e_m:
+                        s_m.rollback()
+                        print(f"[INGRESO] {po_num}: manufactura: {e_m}")
+                        return jsonify({"error": f"No se pudo ingresar al Almacén de Piezas de Manufactura ({type(e_m).__name__}). "
+                                                 "No se registró nada; intenta de nuevo o avisa a soporte."}), 500
                     finally:
                         s_m.close()
+
+            ingresos = ingreso_load()
+            rec = {
+                "id":         _folio_libre("WI", {str(r.get("id") or "") for r in ingresos}),   # rev113
+                "tipo":       tipo,
+                "po_number":  po_num,
+                "recibe":     session.get("user",""),   # always the logged user
+                "items":      ing_items,
+                "created_by": session.get("user",""),
+                "fecha":      now[:10],
+                "created_at": now,
+            }
+            ingresos.append(rec)
+            ingreso_save(ingresos)
+
 
             # ── Registrar en Apartados (estructura consolidada por No. Parte)
             apartados = apartado_load()
