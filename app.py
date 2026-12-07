@@ -11606,6 +11606,19 @@ def pc_tab_can(action, tab):
     need = {"view": LEVEL_VIEW, "create": LEVEL_CREATE, "edit": LEVEL_CREATE, "delete": LEVEL_FULL}[action]
     return _level_gte(pc_tab_level(tab), need)
 
+# rev199: fechas del proyecto (inicio, Run Off, envío) — las editan PM, gerentes y administradores
+#        aunque su nivel en la pestaña Presupuesto sea solo VER.
+PC_CAMPOS_FECHAS = ("fecha_inicio", "runoff_interno", "runoff_cliente", "fecha_envio")
+PC_ROLES_FECHAS = ("PROJECT MANAGER", "GENERAL MANAGEMENT", "OPERATION MANAGER", "FINANCE MANAGER")
+
+def pc_puede_fechas(info=None):
+    if info is None:
+        user = session.get("user")
+        if not user: return False
+        info = get_user_perms(user)
+    if info.get("role") == "admin" or info.get("role") in PC_ROLES_FECHAS: return True
+    return _level_gte(pc_tab_level("presupuesto", info), LEVEL_CREATE)
+
 def is_admin():
     user = session.get("user")
     if not user: return False
@@ -11995,6 +12008,7 @@ def api_me_perms():
                     "puede_ver_salarios": bool(info.get("puede_ver_salarios")) or is_admin(),
                     "puede_ver_costo_mo": bool(info.get("puede_ver_costo_mo")) or is_admin(),
                     "projconfig_tabs": {t: pc_tab_level(t, info) for t in PC_TABS},
+                    "pc_puede_fechas": pc_puede_fechas(info),            # rev199
                     "is_admin": is_admin()})
 
 
@@ -18108,7 +18122,8 @@ def api_get_projconfig():
 def api_create_projconfig():
     # rev69: basta con poder editar alguna pestaña; lo de las pestañas sin permiso de
     # edición se conserva tal como estaba guardado.
-    if not (can("create", "projconfig") or any(pc_tab_can("create", t) for t in ("presupuesto", "timing", "abiertos", "cambios"))):
+    if not (can("create", "projconfig") or any(pc_tab_can("create", t) for t in ("presupuesto", "timing", "abiertos", "cambios"))
+            or (pc_puede_fechas() and can("view", "projconfig"))):                 # rev199: solo fechas
         return jsonify({"error":"Sin permiso"}), 403
     try:
         data = request.get_json()
@@ -18195,6 +18210,21 @@ def api_create_projconfig():
             for tab, campo in (("presupuesto", "jobs"), ("timing", "timing"), ("abiertos", "puntos_abiertos"), ("cambios", "control_cambios")):
                 if not pc_tab_can("create", tab):
                     rec[campo] = (existing or {}).get(campo, [])
+            # rev199: sin edición de Presupuesto, PM / gerentes / administradores sí cambian las fechas de cada Job
+            if not pc_tab_can("create", "presupuesto") and pc_puede_fechas():
+                nuevas = {str(j.get("job_number") or "").upper(): j for j in jobs_in}
+                jobs_fin = []
+                for j in [dict(x) for x in rec["jobs"]]:
+                    n = nuevas.get(str(j.get("job_number") or "").upper())
+                    if n:
+                        for f in PC_CAMPOS_FECHAS:
+                            if f in n: j[f] = n[f]
+                    jobs_fin.append(j)
+                vistos = {str(j.get("job_number") or "").upper() for j in jobs_fin}
+                for k, n in nuevas.items():                          # Job aún sin configuración: solo sus fechas
+                    if k and k not in vistos:
+                        jobs_fin.append({"job_number": n.get("job_number"), **{f: n.get(f, "") for f in PC_CAMPOS_FECHAS}})
+                rec["jobs"] = jobs_fin
             if existing and not pc_tab_can("create", "presupuesto"):
                 rec["plan_personal"] = existing.get("plan_personal", [])
             records.append(rec)

@@ -11908,7 +11908,10 @@ function pcTabLevel(tab){
   return (USER_PERMS.projconfig_tabs||{})[tab] || (USER_PERMS.permissions||{})['projconfig'] || 'none';
 }
 const pcTabPuede = (tab, need) => _pcLvOrder.indexOf(pcTabLevel(tab)) >= _pcLvOrder.indexOf(need);
-function pcPuedeEditarAlgo(){ return ['presupuesto','timing','abiertos','cambios'].some(t=>pcTabPuede(t,'create')); }
+function pcPuedeEditarAlgo(){ return ['presupuesto','timing','abiertos','cambios'].some(t=>pcTabPuede(t,'create')) || pcPuedeFechas(); }
+// rev199: PM, gerentes y administradores editan las fechas del proyecto (inicio, Run Off, envío) aunque Presupuesto sea solo VER
+const PC_CAMPOS_FECHAS = ['fecha_inicio','runoff_interno','runoff_cliente','fecha_envio'];
+function pcPuedeFechas(){ return !USER_PERMS || !!USER_PERMS.is_admin || !!USER_PERMS.pc_puede_fechas; }
 function pcPrimeraPestana(){ return PC_TAB_ORDEN.find(t=>pcTabPuede(t,'view')) || 'dashboard'; }
 
 function pcAplicarPermisosPestanas(){
@@ -11924,7 +11927,10 @@ function pcAplicarSoloLectura(tab){
     cont.querySelectorAll('.pc-doc-drop, button').forEach(el=>{ el.style.display='none'; });
     return;
   }
-  cont.querySelectorAll('input, select, textarea').forEach(el=>{ el.setAttribute('readonly',''); el.disabled = true; el.style.opacity='.75'; });
+  const fechasLibres = tab==='presupuesto' && pcPuedeFechas();      // rev199: PM / gerentes / admin editan las fechas
+  cont.querySelectorAll('input, select, textarea').forEach(el=>{
+    if(fechasLibres && PC_CAMPOS_FECHAS.includes(el.dataset.field)) { el.removeAttribute('readonly'); el.disabled = false; el.style.opacity=''; el.style.pointerEvents=''; return; }
+    el.setAttribute('readonly',''); el.disabled = true; el.style.opacity='.75'; });
   // botones de edición (agregar, eliminar, mover, importar); se dejan las descargas
   cont.querySelectorAll('button').forEach(b=>{
     const oc = b.getAttribute('onclick')||'';
@@ -11937,7 +11943,8 @@ function pcAplicarSoloLectura(tab){
   if(!cont.querySelector('.pc-solo-lectura')){
     const av = document.createElement('div'); av.className='pc-solo-lectura';
     av.style.cssText='margin:0 0 10px;padding:7px 12px;border-radius:8px;background:rgba(0,0,0,.04);font-size:11px;color:var(--muted2)';
-    av.textContent = '🔒 Solo lectura: tu usuario puede ver esta pestaña pero no modificarla.';
+    av.textContent = fechasLibres ? '🔒 Solo lectura, salvo las fechas del proyecto (inicio, Run Off y envío), que puedes modificar y guardar.'
+                                  : '🔒 Solo lectura: tu usuario puede ver esta pestaña pero no modificarla.';
     cont.insertBefore(av, cont.firstChild);
   }
 }
@@ -12229,7 +12236,7 @@ function pcApplyProjconfigFieldPerms() {
   const soloLectura = el => { el.setAttribute('readonly',''); if(el.tagName==='SELECT' || el.type==='checkbox') el.disabled = true; el.style.pointerEvents='none'; el.style.opacity='.65'; el.title = el.title || 'Solo lectura con tu permiso'; };
   const esPresupuesto = f => /^(costo_|ahorro_|mo_horas_|mo_costo_|est_)/.test(f||'') || ['ahorro_pct','markup_pct'].includes(f);
   if(level === 'view') {
-    document.querySelectorAll('.pc-blue-field').forEach(soloLectura);
+    document.querySelectorAll('.pc-blue-field').forEach(el=>{ if(!(pcPuedeFechas() && PC_CAMPOS_FECHAS.includes(el.dataset.field))) soloLectura(el); });
     document.querySelectorAll('[id^="pc-tp-tb-"] input, [id^="pc-tp-tb-"] select').forEach(soloLectura);
     document.querySelectorAll('.pc-tp-edit, [id^="pc-tp-tb-"] button').forEach(b=>b.style.display='none');
   } else if(level === 'create') {
