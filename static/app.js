@@ -8847,6 +8847,8 @@ const REQ_STATUS_COLOR = {
   'Reas. Parcial': ['#0e7490','#cffafe'],
 };
 const REQ_REASIGNABLES = ['Solicitado','Homologado','Reas. Parcial'];
+// rev200: un renglón que «Ya no viene» en la última carga del BOM no se compra, no se aparta ni se reasigna
+const reqVigente = it => !it.ausente_desde;
 // Comprado/reasignado al 100% (cantidades registradas): el estatus queda bloqueado
 const reqCubierto = it => { const q=parseFloat(it.quantity)||0; return q>0 && (parseFloat(it.cantidad_reasignada)||0)+(parseFloat(it.cantidad_comprada)||0) >= q; };
 const reqQuienFecha = (u,f) => u ? `${esc(u)}${f?`<div style="font-size:9px;color:var(--muted)">${esc(String(f).slice(0,10))}</div>`:''}` : '<span style="color:var(--muted)">—</span>';
@@ -9070,8 +9072,8 @@ const REQ_MANUF_STATUS = ['Solicitado','Comprado','Orden interna','OP + OC','Fab
 const REQ_MANUF_COLOR  = {'Solicitado':['#a16207','#fef3c7'],'Comprado':['#15803d','#dcfce7'],'Orden interna':['#1d4ed8','#dbeafe'],'OP + OC':['#6d28d9','#ede9fe'],'Fabricado':['#0f766e','#ccfbf1']};
 // rev192: piezas Mixtas — llevan OP y OC; quedan abiertas hasta tener las dos
 const reqMixtaFalta = it => it.fabricacion!=='Mixta' ? [] : [...(!it.orden_produccion?['OP']:[]), ...(!((parseFloat(it.cantidad_comprada)||0)>0)?['OC']:[])];
-const reqPuedeOP = it => !it.orden_produccion && ((it.fabricacion==='Interna' && it.status==='Solicitado') || (it.fabricacion==='Mixta' && ['Solicitado','Comprado'].includes(it.status)));
-const reqPuedeOCManuf = it => reqPendiente(it)>0 && ((it.fabricacion==='Externa' && it.status==='Solicitado') || (it.fabricacion==='Mixta' && it.status!=='Cancelado'));
+const reqPuedeOP = it => !it.ausente_desde && !it.orden_produccion && ((it.fabricacion==='Interna' && it.status==='Solicitado') || (it.fabricacion==='Mixta' && ['Solicitado','Comprado'].includes(it.status)));
+const reqPuedeOCManuf = it => !it.ausente_desde && reqPendiente(it)>0 && ((it.fabricacion==='Externa' && it.status==='Solicitado') || (it.fabricacion==='Mixta' && it.status!=='Cancelado'));
 const REQ_FABRICACION  = ['Interna','Externa','Mixta'];
 let REQ_THEAD_COMPRA = null;   // encabezado original (compras); se guarda en el primer render
 async function reqSubirPlanos(files){
@@ -9681,8 +9683,10 @@ function reqOpenOC(){
   if(reqCurrentTipo==='manufactura') return reqOpenOCManuf();
   document.getElementById('btn-req-oc-val').style.display='';
   document.getElementById('btn-req-oc-go').textContent='2. Continuar a Orden de Compra';
-  document.getElementById('req-oc-ayuda').innerHTML='Renglones <b>Solicitado</b> u <b>Homologado</b> con cantidad pendiente (pedido − reasignado − ya comprado). Selecciona los que vas a comprar y valida existencias: lo que haya en Stock no se puede comprar.';
-  const filas = reqItems.filter(it=>REQ_REASIGNABLES.includes(it.status) && reqPendiente(it)>0);
+  const filas = reqItems.filter(it=>REQ_REASIGNABLES.includes(it.status) && reqPendiente(it)>0 && reqVigente(it));
+  const fuera = reqItems.filter(it=>REQ_REASIGNABLES.includes(it.status) && reqPendiente(it)>0 && !reqVigente(it)).length;
+  document.getElementById('req-oc-ayuda').innerHTML='Renglones <b>Solicitado</b> u <b>Homologado</b> con cantidad pendiente (pedido − reasignado − ya comprado). Selecciona los que vas a comprar y valida existencias: lo que haya en Stock no se puede comprar.'
+    + (fuera ? `<div style="margin-top:4px;color:#b91c1c">${fuera} renglón(es) que <b>ya no vienen</b> en la última carga del BOM no se incluyen (no se compran ni se apartan). Cancélalos o, si sí se necesitan, vuelve a incluirlos en el BOM.</div>` : '');
   reqOCValidado = false;
   document.getElementById('btn-req-oc-go').disabled = true;
   document.getElementById('req-oc-msg').innerHTML = '';
@@ -9882,7 +9886,7 @@ function reqRenderReasignar(resultados){
   const box = document.getElementById('req-stock-result');
   const puede = USER_PERMS && (USER_PERMS.is_admin || ['create','full'].includes((USER_PERMS.permissions||{}).reassign));
   // renglones con algo en Stock (reqItems y resultados vienen en el mismo orden)
-  const filas = resultados.map((res,i)=>({res, it:reqItems[i]})).filter(x=>x.it && x.res.quantity_en_stock>0 && REQ_REASIGNABLES.includes(x.it.status) && reqPendiente(x.it)>0);
+  const filas = resultados.map((res,i)=>({res, it:reqItems[i]})).filter(x=>x.it && x.res.quantity_en_stock>0 && REQ_REASIGNABLES.includes(x.it.status) && reqPendiente(x.it)>0 && reqVigente(x.it));
   if(!filas.length || !reqCurrentJob) return;
   if(!puede){ box.insertAdjacentHTML('beforeend','<div style="font-size:11px;color:var(--muted);margin-top:12px">Hay material en Stock, pero tu usuario no tiene permiso para crear reasignaciones.</div>'); return; }
   box.insertAdjacentHTML('beforeend', `

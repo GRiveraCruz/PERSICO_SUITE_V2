@@ -16221,7 +16221,7 @@ def api_requisiciones_reasignar_stock():
         for it in items:
             row = rows_by_id.get(str(it.get("item_id")))
             if row is not None:
-                if row.get("status") not in REQ_ESTATUS_REASIGNABLES:
+                if row.get("status") not in REQ_ESTATUS_REASIGNABLES or row.get("ausente_desde"):   # rev200: «Ya no viene» no se reasigna
                     it["quantity"] = 0
                 else:
                     it["quantity"] = min(float(it.get("quantity") or 0), row["cantidad_pendiente"])
@@ -16843,6 +16843,8 @@ def api_create_gpo():
                 f = filas.get(str(it["req_item_id"]))
                 if not f:
                     return jsonify({"error": f"El renglón de requisición de {it.get('part_number')} ya no existe"}), 400
+                if f.get("ausente_desde"):                                       # rev200
+                    return jsonify({"error": f"{it.get('part_number')} ya no viene en el BOM (desde la carga v{f.get('ausente_desde')}): no se puede comprar. Cancélalo o vuelve a incluirlo en el BOM."}), 400
                 if f.get("tipo") == "manufactura" and f.get("fabricacion") == "Mixta":   # rev192: Mixta con OP se puede comprar
                     if f.get("status") == "Cancelado" or f["cantidad_pendiente"] <= 0:
                         return jsonify({"error": f"{it.get('part_number')} ya está comprada por completo en la requisición"}), 400
