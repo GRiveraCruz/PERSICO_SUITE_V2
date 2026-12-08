@@ -957,7 +957,7 @@ def require_login():
         return None
     if request.path.startswith("/api/tareas/externo"):
         return None
-    if request.path.startswith("/oc/"):                              # rev187: OC para el proveedor (enlace firmado)
+    if request.path.startswith("/oc/") or request.path.startswith("/cot/"):   # rev187 OC / rev201 documentos de salida (enlace firmado)
         return None
     if request.path == "/api/correo/externo":                       # rev186: correos del kiosco (X-Sync-Key)
         return None
@@ -1846,42 +1846,57 @@ def api_delete_quote(row):
         return jsonify({"ok": True})
     except Exception as e: return jsonify({"error": str(e)}), 500
 
+# rev201: documentos de la cotización divididos en ENTRADA (lo que manda el cliente: RFQ, planos, especificaciones;
+#        carpeta de la cotización, como siempre) y SALIDA (lo que entrega Persico: oferta, cotización; subcarpeta SALIDA).
+_Q_SALIDA = "SALIDA"
+
+def _q_carpeta(qnum, tipo=None):
+    tipo = (tipo if tipo is not None else request.args.get("tipo", "")).lower()
+    base = Path(QUOTE_BASE) / qnum
+    return base / _Q_SALIDA if tipo == "salida" else base
+
+def _q_nombre(nombre):
+    n = Path(str(nombre or "").replace("\\", "/")).name.strip()
+    return "" if n in ("", ".", "..") else n
+
+def _q_listar(folder):
+    if not folder.exists(): return []
+    out = []
+    for f in sorted(folder.iterdir()):
+        if f.is_file():
+            st = f.stat()
+            out.append({"name": f.name, "size": st.st_size,
+                        "modified": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+    return out
+
 @app.route("/api/quotes/upload/<qnum>", methods=["POST"])
 def api_upload_quote(qnum):
     if not re.match(r"^Q-\d{4}-\d{3}$", qnum):
         return jsonify({"error": "Q-Number inválido"}), 400
-    folder = Path(QUOTE_BASE) / qnum
+    folder = _q_carpeta(qnum)
     try: folder.mkdir(parents=True, exist_ok=True)
     except Exception as e: return jsonify({"error": f"No se pudo acceder a la carpeta: {e}"}), 500
     saved = []
     for f in request.files.getlist("files"):
-        dest = folder / f.filename
+        nombre = _q_nombre(f.filename)
+        if not nombre: continue
+        dest = folder / nombre
         f.save(str(dest))
-        saved.append({"name": f.filename, "size": dest.stat().st_size})
+        saved.append({"name": nombre, "size": dest.stat().st_size})
     return jsonify({"saved": saved})
 
 @app.route("/api/quotes/files/<qnum>", methods=["GET"])
 def api_list_quote_files(qnum):
     if not re.match(r"^Q-\d{4}-\d{3}$", qnum):
         return jsonify({"error": "Q-Number inválido"}), 400
-    folder = Path(QUOTE_BASE) / qnum
-    if not folder.exists(): return jsonify([])
-    files = []
-    for f in sorted(folder.iterdir()):
-        if f.is_file():
-            st = f.stat()
-            files.append({
-                "name": f.name, "size": st.st_size,
-                "modified": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
-            })
-    return jsonify(files)
+    return jsonify(_q_listar(_q_carpeta(qnum)))
 
 @app.route("/api/quotes/files/<qnum>/<filename>", methods=["GET"])
 def api_download_quote_file(qnum, filename):
     if not re.match(r"^Q-\d{4}-\d{3}$", qnum):
         return jsonify({"error": "Q-Number inválido"}), 400
-    folder = Path(QUOTE_BASE) / qnum
-    if not (folder / filename).exists():
+    folder, filename = _q_carpeta(qnum), _q_nombre(filename)
+    if not filename or not (folder / filename).is_file():
         return jsonify({"error": "Archivo no encontrado"}), 404
     return send_from_directory(str(folder), filename, as_attachment=True)
 
@@ -1889,11 +1904,97 @@ def api_download_quote_file(qnum, filename):
 def api_delete_quote_file(qnum, filename):
     if not re.match(r"^Q-\d{4}-\d{3}$", qnum):
         return jsonify({"error": "Q-Number inválido"}), 400
-    target = Path(QUOTE_BASE) / qnum / filename
-    if target.exists() and target.is_file():
+    filename = _q_nombre(filename)
+    target = _q_carpeta(qnum) / filename
+    if filename and target.exists() and target.is_file():
         target.unlink()
         return jsonify({"ok": True})
     return jsonify({"error": "Archivo no encontrado"}), 404
+
+# ── Reenvío del aviso de cambio en la oferta, con los documentos de salida adjuntos ──
+_Q_ADJ_MAX = 9 * 1024 * 1024        # total de adjuntos por correo; lo que pase se manda como enlace
+
+def _q_token(qnum, nombre):
+    import hmac as _hm
+    return _hm.new(str(app.secret_key).encode(), f"cot|{qnum.upper()}|{nombre}".encode(), hashlib.sha256).hexdigest()[:32]
+
+@app.route("/cot/<qnum>/<token>/<path:filename>")
+def cot_salida_publica(qnum, token, filename):
+    """Enlace firmado (sin sesión) a un documento de salida, para destinatarios externos."""
+    import hmac as _hm
+    filename = _q_nombre(filename)
+    if not re.match(r"^Q-\d{4}-\d{3}$", qnum) or not filename or not _hm.compare_digest(token, _q_token(qnum, filename)):
+        return "Enlace no válido", 404
+    folder = _q_carpeta(qnum, "salida")
+    if not (folder / filename).is_file(): return "El documento ya no está disponible", 404
+    return send_from_directory(str(folder), filename, as_attachment=True)
+
+def _q_buscar(qnum):
+    qs = _load_quotes()
+    i = next((k for k, x in enumerate(qs) if str(x.get("qnum") or "").upper() == qnum.upper()), None)
+    return qs, i
+
+@app.route("/api/quotes/<qnum>/reenviar-salida", methods=["GET"])
+def api_quote_reenvio_preview(qnum):
+    if not can("view", "quotes"): return jsonify({"error": "Sin permiso"}), 403
+    if not re.match(r"^Q-\d{4}-\d{3}$", qnum): return jsonify({"error": "Q-Number inválido"}), 400
+    qs, i = _q_buscar(qnum)
+    try: auth = _load_auth(); users = users_load()
+    except Exception: auth, users = {}, {}
+    sus = [{"usuario": u, "nombre": info.get("name") or u, "email": info.get("email")} for u, info in users.items()
+           if (auth.get(u) or {}).get("active", True) and "cotizacion_cambio" in (info.get("notificaciones") or [])
+           and _CORREO_RE.match(str(info.get("email") or ""))]
+    q = qs[i] if i is not None else {}
+    return jsonify({"archivos": _q_listar(_q_carpeta(qnum, "salida")), "suscritos": sus, "correo_listo": _correo_listo(),
+                    "limite_adjuntos": _Q_ADJ_MAX, "historial": (q.get("reenvios_salida") or [])[-5:],
+                    "cliente": q.get("customer"), "descripcion": q.get("desc")})
+
+@app.route("/api/quotes/<qnum>/reenviar-salida", methods=["POST"])
+def api_quote_reenvio(qnum):
+    if not (can("create", "quotes") or is_admin()): return jsonify({"error": "Sin permiso para reenviar la cotización"}), 403
+    if not re.match(r"^Q-\d{4}-\d{3}$", qnum): return jsonify({"error": "Q-Number inválido"}), 400
+    if not _correo_listo(): return jsonify({"error": "El correo no está configurado (Config ▸ Correo)"}), 400
+    b = request.get_json(silent=True) or {}
+    para = [str(x).strip() for x in (b.get("para") or []) if str(x).strip()]
+    malos = [x for x in para if not _CORREO_RE.match(x)]
+    if malos: return jsonify({"error": "Correo(s) no válido(s): " + ", ".join(malos)}), 400
+    para = list(dict.fromkeys(para))
+    if not para: return jsonify({"error": "Elige al menos un destinatario"}), 400
+    folder = _q_carpeta(qnum, "salida")
+    disponibles = {f["name"]: f for f in _q_listar(folder)}
+    elegidos = [_q_nombre(n) for n in (b.get("archivos") or [])]
+    elegidos = [n for n in elegidos if n in disponibles]
+    if not elegidos: return jsonify({"error": "No hay documentos de salida seleccionados"}), 400
+    qs, i = _q_buscar(qnum)
+    q = qs[i] if i is not None else {"qnum": qnum}
+    adjuntos, enlaces, total = [], [], 0
+    for n in sorted(elegidos, key=lambda n: disponibles[n]["size"]):
+        tam = disponibles[n]["size"]
+        if total + tam <= _Q_ADJ_MAX:
+            with open(folder / n, "rb") as fh: adjuntos.append((n, fh.read()))
+            total += tam
+        else:
+            enlaces.append((n, f"{_notif_base_url()}/cot/{qnum}/{_q_token(qnum, n)}/{n}"))
+    mensaje = str(b.get("mensaje") or "").strip()[:2000]
+    filas = [("Cotización", qnum), ("Cliente", q.get("customer")), ("Descripción", q.get("desc")), ("RFQ", q.get("rfq")),
+             ("Reenvió", _n_quien())]
+    cuerpo = (f"<p>Hubo un cambio en la oferta <b>{_html.escape(qnum)}</b>"
+              + (f" para <b>{_html.escape(str(q.get('customer') or ''))}</b>" if q.get("customer") else "") + ".</p>"
+              + (f"<p style='white-space:pre-wrap;background:#f6f7fb;border-left:3px solid #c8a24a;padding:8px 12px'>{_html.escape(mensaje)}</p>" if mensaje else "")
+              + _n_tabla(filas)
+              + "<p style='margin:14px 0 4px'><b>Documentos de salida</b></p><ul style='margin:0;padding-left:18px'>"
+              + "".join(f"<li>{_html.escape(n)} · adjunto</li>" for n, _ in adjuntos)
+              + "".join(f"<li><a href='{_html.escape(u)}'>{_html.escape(n)}</a> · por su tamaño se envía como enlace de descarga</li>" for n, u in enlaces)
+              + "</ul>")
+    asunto = f"Cambio en la oferta {qnum}" + (f" · {q.get('customer')}" if q.get("customer") else "")
+    ok, det = _correo_enviar_ya(para, asunto, _correo_html(f"Cambio en la oferta {qnum}", cuerpo), origen="erp · cotizacion_cambio",
+                                adjuntos=adjuntos)
+    if not ok: return jsonify({"error": f"No se pudo enviar el correo: {det}"}), 502
+    if i is not None:
+        qs[i].setdefault("reenvios_salida", []).append({"fecha": datetime.datetime.now().isoformat(timespec="seconds"),
+            "por": session.get("user", ""), "para": para, "archivos": elegidos, "mensaje": mensaje})
+        _save_quotes(qs)
+    return jsonify({"ok": True, "para": para, "adjuntos": [n for n, _ in adjuntos], "enlaces": [n for n, _ in enlaces]})
 
 @app.route("/api/quotes/import", methods=["POST"])
 def api_import_quotes_excel():
@@ -11961,8 +12062,7 @@ def api_admin_update_user(username):
         if em and not re.match(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$", em): return jsonify({"error": "Correo no válido"}), 400
         users[username]["email"] = em or None
     if "notificaciones" in data:
-        validos = {"cotizacion_creada", "cotizacion_ganada", "cpo_registrada", "job_creado", "salida_generada", "salida_surtida", "orden_cobro",
-                   "personal_alta_baja", "orden_produccion", "requisicion_carga", "orden_compra"}
+        validos = {k for k, _ in NOTIF_TIPOS}           # rev201: la lista sale de NOTIF_TIPOS (incluye «cotizacion_cambio»)
         users[username]["notificaciones"] = sorted({str(x) for x in (data.get("notificaciones") or []) if str(x) in validos})
     if "tid" in data:   # rev94: persona de Control de Personal ligada al usuario (KPIs personales)
         users[username]["tid"] = (str(data.get("tid") or "").strip() or None)
@@ -27221,13 +27321,16 @@ def _correo_html(titulo, cuerpo_html, boton=None):
 <tr><td style="padding:12px 22px;background:#fafafa;color:#888;font-size:11px">Mensaje automático de Persico Suite. No respondas a este correo si no se indica un contacto.</td></tr>
 </table></td></tr></table></body></html>"""
 
-def _correo_enviar_ya(para, asunto, html, texto=None, origen=""):
-    """Envía en el momento. Regresa (ok, detalle)."""
-    import requests as _rq
+def _correo_enviar_ya(para, asunto, html, texto=None, origen="", adjuntos=None):
+    """Envía en el momento. Regresa (ok, detalle). adjuntos: [(nombre, bytes)] (rev201)."""
+    import requests as _rq, base64 as _b64, mimetypes as _mt
+    adj = [(n, _b64.b64encode(d).decode(), _mt.guess_type(n)[0] or "application/octet-stream") for n, d in (adjuntos or [])]
+    t_out = 90 if adj else 20
     c = _correo_cfg()
     para = [p.strip() for p in (para if isinstance(para, (list, tuple)) else re.split(r"[,;]", str(para or ""))) if p and _CORREO_RE.match(p.strip())]
     para = list(dict.fromkeys(para))[:50]
-    ent = {"fecha": datetime.datetime.now().isoformat(timespec="seconds"), "para": para, "asunto": asunto[:200], "origen": origen, "proveedor": c["proveedor"]}
+    ent = {"fecha": datetime.datetime.now().isoformat(timespec="seconds"), "para": para, "asunto": asunto[:200], "origen": origen, "proveedor": c["proveedor"],
+           "adjuntos": [n for n, _, _ in adj] or None}
     if not para: ent.update(ok=False, error="Sin destinatarios válidos"); _correo_log(ent); return False, ent["error"]
     if not _correo_listo():
         ent.update(ok=False, error="Correo no configurado (CORREO_API_KEY / CORREO_REMITENTE)"); _correo_log(ent); return False, ent["error"]
@@ -27237,21 +27340,25 @@ def _correo_enviar_ya(para, asunto, html, texto=None, origen=""):
             body = {"sender": {"email": c["remitente"], "name": c["nombre"]}, "to": [{"email": p} for p in para],
                     "subject": asunto, "htmlContent": html, "textContent": texto}
             if c["responder_a"]: body["replyTo"] = {"email": c["responder_a"]}
-            r = _rq.post(c["url"] or "https://api.brevo.com/v3/smtp/email", json=body, timeout=20,
+            if adj: body["attachment"] = [{"name": n, "content": b} for n, b, _ in adj]
+            r = _rq.post(c["url"] or "https://api.brevo.com/v3/smtp/email", json=body, timeout=t_out,
                          headers={"api-key": c["api_key"], "accept": "application/json"})
         elif c["proveedor"] == "resend":
             body = {"from": f'{c["nombre"]} <{c["remitente"]}>', "to": para, "subject": asunto, "html": html, "text": texto}
             if c["responder_a"]: body["reply_to"] = c["responder_a"]
-            r = _rq.post(c["url"] or "https://api.resend.com/emails", json=body, timeout=20, headers={"Authorization": f'Bearer {c["api_key"]}'})
+            if adj: body["attachments"] = [{"filename": n, "content": b} for n, b, _ in adj]
+            r = _rq.post(c["url"] or "https://api.resend.com/emails", json=body, timeout=t_out, headers={"Authorization": f'Bearer {c["api_key"]}'})
         elif c["proveedor"] == "sendgrid":
             body = {"personalizations": [{"to": [{"email": p} for p in para]}], "from": {"email": c["remitente"], "name": c["nombre"]},
                     "subject": asunto, "content": [{"type": "text/plain", "value": texto}, {"type": "text/html", "value": html}]}
             if c["responder_a"]: body["reply_to"] = {"email": c["responder_a"]}
-            r = _rq.post(c["url"] or "https://api.sendgrid.com/v3/mail/send", json=body, timeout=20, headers={"Authorization": f'Bearer {c["api_key"]}'})
+            if adj: body["attachments"] = [{"filename": n, "content": b, "type": m, "disposition": "attachment"} for n, b, m in adj]
+            r = _rq.post(c["url"] or "https://api.sendgrid.com/v3/mail/send", json=body, timeout=t_out, headers={"Authorization": f'Bearer {c["api_key"]}'})
         else:                                                                       # postmark
             body = {"From": f'{c["nombre"]} <{c["remitente"]}>', "To": ",".join(para), "Subject": asunto, "HtmlBody": html, "TextBody": texto, "MessageStream": "outbound"}
             if c["responder_a"]: body["ReplyTo"] = c["responder_a"]
-            r = _rq.post(c["url"] or "https://api.postmarkapp.com/email", json=body, timeout=20,
+            if adj: body["Attachments"] = [{"Name": n, "Content": b, "ContentType": m} for n, b, m in adj]
+            r = _rq.post(c["url"] or "https://api.postmarkapp.com/email", json=body, timeout=t_out,
                          headers={"X-Postmark-Server-Token": c["api_key"], "Accept": "application/json"})
         ok = 200 <= r.status_code < 300
         ent.update(ok=ok, http=r.status_code, error=None if ok else (r.text or "")[:400])
@@ -27354,6 +27461,7 @@ NOTIF_TIPOS = [
     ("orden_produccion",   "Orden de producción generada"),
     ("requisicion_carga",  "Requisición de compra subida o actualizada"),
     ("orden_compra",       "Orden de compra emitida"),
+    ("cotizacion_cambio",  "Cambio en una oferta (reenvío de documentos de salida)"),   # rev201
 ]
 _NOTIF_NOMBRE = dict(NOTIF_TIPOS)
 

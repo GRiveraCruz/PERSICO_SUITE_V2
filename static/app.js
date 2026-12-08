@@ -1042,32 +1042,74 @@ async function quoteCreate(){
   finally{btn.disabled=false;btn.textContent='Crear cotización';}
 }
 
-async function qLoadFiles(qnum){
-  const fl=document.getElementById('q-fl');
+// rev201: documentos de entrada (carpeta de la cotización) y de salida (subcarpeta SALIDA)
+const Q_FL = {entrada:'q-fl', salida:'q-fl-sal'};
+async function qLoadFiles(qnum){ await Promise.all([qLoadFilesTipo(qnum,'entrada'), qLoadFilesTipo(qnum,'salida')]); }
+async function qLoadFilesTipo(qnum, tipo){
+  const fl=document.getElementById(Q_FL[tipo]); if(!fl) return;
   fl.innerHTML='<div class="es"><div class="spinner"></div></div>';
   try{
-    const files=await(await fetch('/api/quotes/files/'+qnum)).json();
-    if(!files.length){fl.innerHTML='<div class="es"><div class="ei">📂</div><p>Sin documentos.</p></div>';return;}
-    fl.innerHTML=files.map(f=>'<div class="fitem"><span class="fi-ic">'+fileIco(f.name)+'</span><div class="fi-inf"><div class="fi-nm">'+esc(f.name)+'</div><div class="fi-mt">'+fmtSz(f.size)+' · '+f.modified+'</div></div><div style="display:flex;gap:4px"><a class="fi-dl" href="/api/quotes/files/'+qnum+'/'+encodeURIComponent(f.name)+'" download title="Descargar">Descargar</a><button class="fi-del" onclick="qDelFile(\''+qnum+'\',\''+esc(f.name)+'\')">Eliminar</button></div></div>').join('');
+    const files=await(await fetch(`/api/quotes/files/${qnum}?tipo=${tipo}`)).json();
+    if(tipo==='salida'){ const b=document.getElementById('q-reenvio-btn'); if(b){ b.disabled=!files.length; b.style.opacity=files.length?'':'.5'; } }
+    if(!files.length){fl.innerHTML=`<div class="es" style="padding:12px"><p>${tipo==='salida'?'Sin documentos de salida.':'Sin documentos de entrada.'}</p></div>`;return;}
+    fl.innerHTML=files.map(f=>'<div class="fitem"><span class="fi-ic">'+fileIco(f.name)+'</span><div class="fi-inf"><div class="fi-nm">'+esc(f.name)+'</div><div class="fi-mt">'+fmtSz(f.size)+' · '+f.modified+'</div></div><div style="display:flex;gap:4px"><a class="fi-dl" href="/api/quotes/files/'+qnum+'/'+encodeURIComponent(f.name)+'?tipo='+tipo+'" download title="Descargar">Descargar</a><button class="fi-del" onclick="qDelFile(\''+qnum+'\',\''+esc(f.name).replace(/'/g,"\\'")+'\',\''+tipo+'\')">Eliminar</button></div></div>').join('');
   }catch{fl.innerHTML='<div class="es"><div class="ei">⚠</div><p>Error al leer carpeta.</p></div>';}
 }
 
-async function qUploadFiles(fileList){
+async function qUploadFiles(fileList, tipo='entrada'){
   const r=quotes.find(x=>x.row===quoteCurrentRow);if(!r)return;
   const fd=new FormData();Array.from(fileList).forEach(f=>fd.append('files',f));
   try{
-    const res=await fetch('/api/quotes/upload/'+r.qnum,{method:'POST',body:fd});
+    const res=await fetch(`/api/quotes/upload/${r.qnum}?tipo=${tipo}`,{method:'POST',body:fd});
     const data=await res.json();if(data.error)throw new Error(data.error);
-    toast(data.saved.length+' archivo(s) guardados','ok');await qLoadFiles(r.qnum);
+    toast(`${data.saved.length} archivo(s) guardados en ${tipo==='salida'?'documentos de salida':'documentos de entrada'}`,'ok');await qLoadFilesTipo(r.qnum,tipo);
+    if(tipo==='salida' && data.saved.length) toast('Si es un cambio en la oferta, usa «✉ Reenvío de correo» para avisar','if',6000);
   }catch(e){toast('Error al subir: '+e,'er');}
-  document.querySelector('#q-dz input').value='';
+  document.querySelectorAll('#qtab-doc .dz input').forEach(i=>i.value='');
 }
 
-function qDropFiles(e){e.preventDefault();document.getElementById('q-dz').classList.remove('dg');qUploadFiles(e.dataTransfer.files);}
+function qDropFiles(e, tipo='entrada'){e.preventDefault();e.currentTarget.classList.remove('dg');qUploadFiles(e.dataTransfer.files, tipo);}
 
-async function qDelFile(qnum,filename){
+async function qDelFile(qnum,filename,tipo='entrada'){
   if(!confirm('¿Eliminar "'+filename+'"?'))return;
-  try{const r=await(await fetch('/api/quotes/files/'+qnum+'/'+encodeURIComponent(filename),{method:'DELETE'})).json();if(r.error){toast(r.error,'er');return;}toast(filename+' eliminado','if');await qLoadFiles(qnum);}catch(e){toast('Error: '+e,'er');}
+  try{const r=await(await fetch('/api/quotes/files/'+qnum+'/'+encodeURIComponent(filename)+'?tipo='+tipo,{method:'DELETE'})).json();if(r.error){toast(r.error,'er');return;}toast(filename+' eliminado','if');await qLoadFilesTipo(qnum,tipo);}catch(e){toast('Error: '+e,'er');}
+}
+
+// ── Reenvío de correo: cambio en la oferta, con los documentos de salida adjuntos ──
+let _qrQnum = null;
+async function qReenvioAbrir(){
+  const r=quotes.find(x=>x.row===quoteCurrentRow); if(!r) return;
+  const d = await fetch(`/api/quotes/${r.qnum}/reenviar-salida`).then(x=>x.json());
+  if(d.error){ toast(d.error,'er'); return; }
+  if(!d.archivos.length){ toast('Primero sube los documentos de salida','er'); return; }
+  if(!d.correo_listo) toast('El correo no está configurado (Config ▸ Correo): no se podrá enviar','er',6000);
+  _qrQnum = r.qnum;
+  document.getElementById('qr-qnum').textContent = r.qnum;
+  document.getElementById('qr-sus').innerHTML = d.suscritos.length
+    ? d.suscritos.map(u=>`<label style="display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer"><input type="checkbox" class="qr-para" value="${esc(u.email)}" checked> <b>${esc(u.nombre)}</b> <span style="color:var(--muted2)">${esc(u.email)}</span></label>`).join('')
+    : '<div style="color:var(--muted2)">Ningún usuario tiene activado el aviso «Cambio en una oferta». Actívalo en Admin ▸ Usuarios o escribe los correos abajo.</div>';
+  const lim = d.limite_adjuntos||0; let acum = 0;
+  document.getElementById('qr-arch').innerHTML = d.archivos.map(f=>{ acum += f.size; return `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer"><input type="checkbox" class="qr-arch" value="${esc(f.name)}" checked> ${fileIco(f.name)} ${esc(f.name)} <span style="color:var(--muted2)">· ${fmtSz(f.size)} · ${esc(f.modified)}</span></label>`; }).join('')
+    + (acum > lim ? `<div style="color:#b45309;margin-top:4px">Los archivos suman ${fmtSz(acum)}: lo que pase de ${fmtSz(lim)} se envía como enlace de descarga en el correo.</div>` : '');
+  document.getElementById('qr-extra').value = ''; document.getElementById('qr-msg').value = '';
+  document.getElementById('qr-hist').innerHTML = (d.historial||[]).length ? 'Reenvíos anteriores: ' + d.historial.slice().reverse().map(h=>`${esc(h.fecha.replace('T',' ').slice(0,16))} (${esc(h.por)} → ${h.para.length} destinatario(s))`).join(' · ') : '';
+  document.getElementById('mo-q-reenvio').classList.add('on');
+}
+async function qReenviar(){
+  const para = [...document.querySelectorAll('.qr-para:checked')].map(x=>x.value)
+    .concat(document.getElementById('qr-extra').value.split(/[,;\s]+/).map(x=>x.trim()).filter(Boolean));
+  const archivos = [...document.querySelectorAll('.qr-arch:checked')].map(x=>x.value);
+  if(!para.length){ toast('Elige o escribe al menos un destinatario','er'); return; }
+  if(!archivos.length){ toast('Elige al menos un documento','er'); return; }
+  const btn = document.getElementById('qr-btn'); btn.disabled = true; btn.textContent = 'Enviando…';
+  try{
+    const d = await fetch(`/api/quotes/${_qrQnum}/reenviar-salida`,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({para, archivos, mensaje:document.getElementById('qr-msg').value})}).then(x=>x.json());
+    if(d.error){ toast(d.error,'er',8000); return; }
+    closeMo('mo-q-reenvio');
+    toast(`Correo enviado a ${d.para.length} destinatario(s) ✓ · ${d.adjuntos.length} adjunto(s)${d.enlaces.length?` · ${d.enlaces.length} como enlace`:''}`,'ok',7000);
+  }catch(e){ toast('Error: '+e.message,'er'); }
+  finally{ btn.disabled = false; btn.textContent = 'Enviar correo'; }
 }
 
 ['qf-cust','qf-st','qf-tp','qf-yr'].forEach(id=>{const el=document.getElementById(id);if(el){el.addEventListener('input',quoteRender);el.addEventListener('change',quoteRender);}});

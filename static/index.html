@@ -6594,6 +6594,23 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
 <!-- ════════════════════════ SHARED OVERLAY ════════════════════════ -->
 <div class="ov" id="ov" onclick="closePanel()"></div>
 
+<!-- rev201: Reenvío de correo — cambio en la oferta -->
+<div class="mo" id="mo-q-reenvio">
+  <div class="md" style="max-width:640px">
+    <div class="mh"><h2>✉ Cambio en la oferta · <span id="qr-qnum" style="font-family:'DM Mono',monospace;color:var(--gold)"></span></h2><button class="px" onclick="closeMo('mo-q-reenvio')">Cerrar</button></div>
+    <div class="mb2" style="font-size:12.5px">
+      <div class="sl">Destinatarios</div>
+      <div id="qr-sus"></div>
+      <div class="fi" style="margin-top:6px"><label>Otros correos (separados por coma)</label><input id="qr-extra" placeholder="cliente@empresa.com, compras@empresa.com"></div>
+      <div class="sl" style="margin-top:10px">Documentos de salida a enviar</div>
+      <div id="qr-arch"></div>
+      <div class="fi" style="margin-top:10px"><label>Mensaje (opcional)</label><textarea id="qr-msg" rows="3" placeholder="Ej. Se actualizó el precio del punto 3 y el tiempo de entrega."></textarea></div>
+      <div id="qr-hist" style="margin-top:8px;font-size:11px;color:var(--muted2)"></div>
+    </div>
+    <div class="mf"><button class="btn btn-s" onclick="closeMo('mo-q-reenvio')">Cancelar</button><button class="btn btn-p" id="qr-btn" onclick="qReenviar()">Enviar correo</button></div>
+  </div>
+</div>
+
 <!-- rev196: Revocar venta / asignación -->
 <div class="mo" id="mo-revocar">
   <div class="md" style="max-width:620px">
@@ -6772,12 +6789,22 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
     </div>
     <div class="tc2" id="qtab-doc">
       <div class="pp"><span class="pp-ic">📁</span><span class="pp-tx" id="q-dp">—</span></div>
-      <div class="dz" id="q-dz" ondragover="ev=>{ev.preventDefault();document.getElementById('q-dz').classList.add('dg')}" ondragleave="document.getElementById('q-dz').classList.remove('dg')" ondrop="qDropFiles(event)">
-        <input type="file" multiple onchange="qUploadFiles(this.files)">
-        <div class="dz-icon">⬆</div>
+      <!-- rev201: documentos de entrada (del cliente) y de salida (de Persico) -->
+      <div class="sl" style="margin-top:4px">📥 Documentos de entrada <span style="font-weight:400;text-transform:none;letter-spacing:0;opacity:.7">· RFQ, planos, especificaciones del cliente</span></div>
+      <div class="dz" id="q-dz" style="padding:14px 12px" ondragover="event.preventDefault();this.classList.add('dg')" ondragleave="this.classList.remove('dg')" ondrop="qDropFiles(event,'entrada')">
+        <input type="file" multiple onchange="qUploadFiles(this.files,'entrada')">
         <div class="dz-t">Arrastra archivos o <span>haz clic</span> para seleccionar</div>
       </div>
       <div class="fl" id="q-fl"><div class="es"><div class="ei">📂</div><p>Sin documentos.</p></div></div>
+      <div class="sl" style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <span>📤 Documentos de salida <span style="font-weight:400;text-transform:none;letter-spacing:0;opacity:.7">· oferta y cotización enviadas</span></span>
+        <button class="btn-reload" id="q-reenvio-btn" style="font-size:11px;text-transform:none;letter-spacing:0" onclick="qReenvioAbrir()" title="Avisar por correo que hubo un cambio en la oferta, con los documentos de salida adjuntos">✉ Reenvío de correo</button>
+      </div>
+      <div class="dz" id="q-dz-sal" style="padding:14px 12px" ondragover="event.preventDefault();this.classList.add('dg')" ondragleave="this.classList.remove('dg')" ondrop="qDropFiles(event,'salida')">
+        <input type="file" multiple onchange="qUploadFiles(this.files,'salida')">
+        <div class="dz-t">Arrastra archivos o <span>haz clic</span> para seleccionar</div>
+      </div>
+      <div class="fl" id="q-fl-sal"><div class="es"><div class="ei">📂</div><p>Sin documentos.</p></div></div>
     </div>
   </div>
   <div class="pf" style="flex-direction:column;gap:6px">
