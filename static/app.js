@@ -9908,7 +9908,7 @@ async function reqBuscarStock(){
           ${ayudaCsg(res)?badge('Con consignación: '+res.estatus_con_consignacion, res.estatus_con_consignacion):''}
         </div>
       </div>`).join('');
-    reqRenderReasignar(r.resultados);
+    reqRenderReasignar(r.resultados, conCsg);
     _reqStockUltimo = r.resultados;                                                       // rev182: para imprimir
     if(r.resultados.some(x=>x.quantity_en_stock>0 && x.quantity_requerida>0)) box.insertAdjacentHTML('afterbegin', `<div style="display:flex;justify-content:flex-end;margin-bottom:6px"><button class="btn-reload" onclick="reqImprimirExistencias()" style="font-size:11px">🖨 Imprimir lista de existencias (PDF)</button></div>`);
     // También reflejar el resultado directo en la columna "En Stock" de la tabla
@@ -9923,40 +9923,65 @@ async function reqBuscarStock(){
   }catch(e){ box.innerHTML = 'Error: '+e; }
 }
 
-// ── Reasignar a este Job lo que sí hay en Stock (una orden RA nueva)
-function reqRenderReasignar(resultados){
+// ── Reasignar a este Job lo que hay en Stock (orden RA) y en Consignación (orden CRA) — rev202
+function reqRenderReasignar(resultados, conCsg){
   const box = document.getElementById('req-stock-result');
-  const puede = USER_PERMS && (USER_PERMS.is_admin || ['create','full'].includes((USER_PERMS.permissions||{}).reassign));
-  // renglones con algo en Stock (reqItems y resultados vienen en el mismo orden)
-  const filas = resultados.map((res,i)=>({res, it:reqItems[i]})).filter(x=>x.it && x.res.quantity_en_stock>0 && REQ_REASIGNABLES.includes(x.it.status) && reqPendiente(x.it)>0 && reqVigente(x.it));
-  if(!filas.length || !reqCurrentJob) return;
-  if(!puede){ box.insertAdjacentHTML('beforeend','<div style="font-size:11px;color:var(--muted);margin-top:12px">Hay material en Stock, pero tu usuario no tiene permiso para crear reasignaciones.</div>'); return; }
+  const P = (USER_PERMS||{}).permissions||{}, adm = USER_PERMS && USER_PERMS.is_admin;
+  const puedeS = adm || ['create','full'].includes(P.reassign);
+  const puedeC = conCsg && (adm || ['create','full'].includes(P['consig-reassign']));
+  // renglones con algo en Stock o en Consignación (reqItems y resultados vienen en el mismo orden)
+  const filas = resultados.map((res,i)=>({res, it:reqItems[i]})).filter(x=>x.it && REQ_REASIGNABLES.includes(x.it.status) && reqPendiente(x.it)>0 && reqVigente(x.it)
+      && ((puedeS && x.res.quantity_en_stock>0) || (puedeC && (x.res.quantity_en_consignacion||0)>0)));
+  if(!reqCurrentJob) return;
+  if(!filas.length){
+    const hay = resultados.some((res,i)=>reqItems[i] && (res.quantity_en_stock>0 || (conCsg && res.quantity_en_consignacion>0)) && REQ_REASIGNABLES.includes(reqItems[i].status) && reqPendiente(reqItems[i])>0 && reqVigente(reqItems[i]));
+    if(hay) box.insertAdjacentHTML('beforeend','<div style="font-size:11px;color:var(--muted);margin-top:12px">Hay material disponible, pero tu usuario no tiene permiso para crear reasignaciones de Stock o de Consignación.</div>');
+    return;
+  }
+  const inp = (cls,id,max,val,dis) => `<input type="number" class="${cls}" data-id="${esc(id)}" min="0" max="${max}" value="${val}" ${dis?'disabled':''} oninput="reqRaTotal('${esc(id)}')" style="width:62px;padding:3px 6px;font-size:11px">`;
   box.insertAdjacentHTML('beforeend', `
     <div id="req-ra-box" style="margin-top:16px;border:1px solid var(--border);border-radius:8px;padding:12px">
-      <div style="font-weight:700;font-size:12px;margin-bottom:8px">Generar reasignación al Job ${esc(reqCurrentJob)} con lo que hay en Stock</div>
-      ${filas.map(({res,it})=>{ const max=Math.floor(Math.min(res.quantity_requerida,res.quantity_en_stock)); return `
+      <div style="font-weight:700;font-size:12px;margin-bottom:8px">Generar reasignación al Job ${esc(reqCurrentJob)} con lo que hay en Stock${puedeC?' y Consignación':''}</div>
+      <div style="display:flex;gap:8px;font-size:9.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:0 0 4px 22px">
+        <span style="flex:1">Material</span><span style="width:62px;text-align:center">Stock</span>${puedeC?'<span style="width:62px;text-align:center;color:var(--amber)">Consig.</span>':''}</div>
+      ${filas.map(({res,it})=>{
+        const pend = Math.floor(res.quantity_requerida);
+        const st = Math.floor(res.quantity_en_stock||0), cs = Math.floor(res.quantity_en_consignacion||0);
+        const qS = puedeS ? Math.min(pend, st) : 0, qC = puedeC ? Math.min(pend - qS, cs) : 0;
+        return `
       <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
         <input type="checkbox" class="req-ra-chk" data-id="${esc(it.id)}" checked>
-        <span style="flex:1;font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}</span>
-        <span style="color:var(--muted)">pendiente ${res.quantity_requerida} · Stock ${res.quantity_en_stock}${(res.ubicaciones||[]).length?' · 📍 '+esc(res.ubicaciones.map(u=>u.ubicacion).join(' / ')):''}</span>
-        <input type="number" class="req-ra-qty" data-id="${esc(it.id)}" min="1" max="${max}" value="${max}" style="width:70px;padding:3px 6px;font-size:11px">
+        <span style="flex:1;min-width:0"><span style="font-family:'DM Mono',monospace;color:var(--gold)">${esc(it.part_number)}</span>
+          <span style="color:var(--muted)"> · pendiente ${pend} · Stock ${st}${puedeC?` · <span style="color:var(--amber)">Consig. ${cs}</span>`:''}${(res.ubicaciones||[]).length?' · 📍 '+esc(res.ubicaciones.map(u=>u.ubicacion).join(' / ')):''}</span>
+          <span class="req-ra-aviso" data-id="${esc(it.id)}" style="color:var(--red);display:block"></span></span>
+        ${inp('req-ra-qty', it.id, puedeS?Math.min(pend,st):0, qS, !puedeS || st<=0)}
+        ${puedeC ? inp('req-ra-qtyc', it.id, Math.min(pend,cs), qC, cs<=0) : ''}
+        <input type="hidden" class="req-ra-pend" data-id="${esc(it.id)}" value="${pend}">
       </label>`;}).join('')}
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
-        <span style="font-size:10px;color:var(--muted)">Se crea una orden RA nueva y se descuenta de Stock. Los renglones cubiertos completos quedan como "Reasignado".</span>
+        <span style="font-size:10px;color:var(--muted)">Se crea una orden RA (Stock)${puedeC?' y/o una orden CRA (Consignación)':''}: el material se descuenta de su inventario y queda en Apartados para el Job. Los renglones cubiertos completos quedan como "Reasignado".</span>
         <button class="btn btn-p" id="btn-req-ra" onclick="reqGenerarReasignacion()" style="font-size:11px;white-space:nowrap;flex-shrink:0;margin-left:10px">Reasignar</button>
       </div>
     </div>`);
+}
+function reqRaVal(cls, id){ const e=document.querySelector(`.${cls}[data-id="${CSS.escape(id)}"]`); return e && !e.disabled ? Math.max(0, Math.min(parseInt(e.value)||0, parseInt(e.max)||0)) : 0; }
+function reqRaTotal(id){
+  const pend = parseInt(document.querySelector(`.req-ra-pend[data-id="${CSS.escape(id)}"]`).value)||0;
+  const t = reqRaVal('req-ra-qty',id) + reqRaVal('req-ra-qtyc',id);
+  const av = document.querySelector(`.req-ra-aviso[data-id="${CSS.escape(id)}"]`);
+  if(av) av.textContent = t > pend ? `Stock + Consignación (${t}) pasa de lo pendiente (${pend})` : '';
 }
 
 async function reqGenerarReasignacion(){
   const items = [...document.querySelectorAll('.req-ra-chk:checked')].map(chk=>{
     const it = reqItems.find(x=>String(x.id)===chk.dataset.id);
-    const inp = document.querySelector(`.req-ra-qty[data-id="${CSS.escape(chk.dataset.id)}"]`);
-    const q = Math.min(parseInt(inp.value)||0, parseInt(inp.max)||0);
-    return it && q>0 ? {item_id:it.id, part_number:it.part_number, brand:it.brand||'', quantity:q} : null;
+    const id = chk.dataset.id, pend = parseInt(document.querySelector(`.req-ra-pend[data-id="${CSS.escape(id)}"]`).value)||0;
+    const q = reqRaVal('req-ra-qty', id), qc = Math.min(reqRaVal('req-ra-qtyc', id), Math.max(0, pend - q));
+    return it && (q>0 || qc>0) ? {item_id:it.id, part_number:it.part_number, brand:it.brand||'', quantity:q, quantity_consignacion:qc} : null;
   }).filter(Boolean);
   if(!items.length){ toast('Selecciona al menos un material con cantidad','er'); return; }
-  if(!confirm(`¿Crear una orden de reasignación con ${items.length} material(es) para el Job ${reqCurrentJob}?`)) return;
+  const nS = items.filter(i=>i.quantity>0).length, nC = items.filter(i=>i.quantity_consignacion>0).length;
+  if(!confirm(`¿Reasignar al Job ${reqCurrentJob}?\n\n${nS?`· ${nS} material(es) desde Stock (orden RA)\n`:''}${nC?`· ${nC} material(es) desde Consignación (orden CRA)\n`:''}\nEl material queda en Apartados para el Job.`)) return;
   const btn=document.getElementById('btn-req-ra'); btn.disabled=true; btn.textContent='Generando…';
   try{
     const resp = await fetch('/api/requisiciones/reasignar-stock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({job:reqCurrentJob, items})});
@@ -9969,7 +9994,8 @@ async function reqGenerarReasignacion(){
     closeMo('mo-req-stock');
     await reqRenderTab();
     if(typeof loadStock==='function') loadStock();
-    toast(`Orden ${d.order_number} creada · $${Number(d.total||0).toLocaleString('en-US',{minimumFractionDigits:2})} · ${completos} renglón(es) Reasignado${parciales?` · ${parciales} parcial(es): se descontó lo reasignado, queda el pendiente por comprar`:''}`,'ok',7000);
+    const ords = [d.order_number?`${d.order_number} (Stock)`:'', d.order_number_consignacion?`${d.order_number_consignacion} (Consignación)`:''].filter(Boolean).join(' y ');
+    toast(`Orden ${ords} creada · $${Number(d.total||0).toLocaleString('en-US',{minimumFractionDigits:2})} · ${completos} renglón(es) Reasignado${parciales?` · ${parciales} parcial(es): se descontó lo reasignado, queda el pendiente por comprar`:''}`,'ok',8000);
   }catch(e){ toast('Error: '+e.message,'er'); }
   finally{ btn.disabled=false; btn.textContent='Reasignar'; }
 }

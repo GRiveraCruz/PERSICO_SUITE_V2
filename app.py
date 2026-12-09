@@ -16300,11 +16300,16 @@ def api_requisiciones_reasignar_stock():
     primero los de la misma marca y luego los de mayor existencia, sin pasar de lo
     pedido ni de lo disponible. Regresa lo asignado por renglón para que la pantalla
     marque como "Reasignado" los que quedaron completos."""
-    if not can("create", "reassign"): return jsonify({"error": "Sin permiso para crear reasignaciones"}), 403
+    # rev202: cada renglón puede traer también quantity_consignacion → orden CRA desde Consignación
     try:
         data = request.json or {}
         job = str(data.get("job") or "").strip().upper()
         items = data.get("items") or []
+        usa_stock = any(float(it.get("quantity") or 0) > 0 for it in items)
+        usa_consig = any(float(it.get("quantity_consignacion") or 0) > 0 for it in items)
+        if usa_stock and not can("create", "reassign"): return jsonify({"error": "Sin permiso para crear reasignaciones de Stock"}), 403
+        if usa_consig and not (_consig is not None and can("create", "consig-reassign")):
+            return jsonify({"error": "Sin permiso para crear reasignaciones de Consignación"}), 403
         if not job or not items:
             return jsonify({"error": "Falta el Job o los materiales"}), 400
         # Pendiente real de cada renglón según la base (no lo que mande el navegador):
@@ -16322,10 +16327,12 @@ def api_requisiciones_reasignar_stock():
             row = rows_by_id.get(str(it.get("item_id")))
             if row is not None:
                 if row.get("status") not in REQ_ESTATUS_REASIGNABLES or row.get("ausente_desde"):   # rev200: «Ya no viene» no se reasigna
-                    it["quantity"] = 0
+                    it["quantity"] = 0; it["quantity_consignacion"] = 0
                 else:
-                    it["quantity"] = min(float(it.get("quantity") or 0), row["cantidad_pendiente"])
-        if all(float(it.get("quantity") or 0) <= 0 for it in items):
+                    pend = row["cantidad_pendiente"]
+                    it["quantity"] = min(float(it.get("quantity") or 0), pend)
+                    it["quantity_consignacion"] = min(float(it.get("quantity_consignacion") or 0), max(0.0, pend - it["quantity"]))
+        if all(float(it.get("quantity") or 0) <= 0 and float(it.get("quantity_consignacion") or 0) <= 0 for it in items):
             return jsonify({"error": "Los renglones seleccionados ya no tienen cantidad pendiente por reasignar"}), 400
         stock = stock_load()
         stock_find = _req_match_index(stock)
@@ -16348,14 +16355,45 @@ def api_requisiciones_reasignar_stock():
                                  "section": r.get("section", "") or "", "box": r.get("box", "") or "",      # rev182: ubicación en almacén
                                  "ubicacion": _stk_ubicacion(r)})
             resultado.append({"item_id": it.get("item_id"), "part_number": it.get("part_number"),
-                              "pedido": pedido, "asignado": asignado})
-        if not ra_items:
-            return jsonify({"error": "Ninguno de los materiales tiene existencia en Stock"}), 400
-        body, code = _reassign_create_order("", True, ra_items, origen=f"Requisición de Compra ({job})")
-        if code != 200:
-            return jsonify(body), code
-        try: _sincronizar_apartados_reasignaciones()          # rev91: queda apartado para el Job
+                              "pedido": pedido, "asignado": asignado, "asignado_stock": asignado, "asignado_consig": 0})
+        # ── Consignación (rev202): mismo criterio (misma marca primero, luego mayor existencia) ──
+        cra_items = []
+        if usa_consig:
+            crecs = _consig.load("items")
+            consig_find = _req_match_index(crecs)
+            cdisp = {id(r): int(float(r.get("quantity") or 0)) for r in crecs}
+            for it, res in zip(items, resultado):
+                pedido_c = int(float(it.get("quantity_consignacion") or 0))
+                if pedido_c <= 0: continue
+                marca = str(it.get("brand") or "").strip().upper()
+                cands = [r for r in consig_find(_req_pn(it.get("part_number")))[0] if cdisp[id(r)] > 0]
+                cands.sort(key=lambda r: (str(r.get("manufacturer", "")).upper() != marca, -cdisp[id(r)]))
+                asig = 0
+                for r in cands:
+                    if asig >= pedido_c: break
+                    q = min(pedido_c - asig, cdisp[id(r)])
+                    cdisp[id(r)] -= q; asig += q
+                    cra_items.append({"part_number": r.get("part_number", ""), "manufacturer": r.get("manufacturer", ""),
+                                      "description": r.get("description", ""), "label_code": r.get("label_code", ""),
+                                      "job": job, "quantity": q, "unit_cost": float(r.get("last_cost") or r.get("unit_cost") or 0)})
+                res["asignado_consig"] = asig; res["asignado"] += asig
+        if not ra_items and not cra_items:
+            return jsonify({"error": "Ninguno de los materiales tiene existencia en Stock ni en Consignación"}), 400
+        body, cra_num = {}, None
+        if cra_items:                                         # primero Consignación (valida y descuenta en su transacción)
+            cbody, ccode = _consig.crear_orden(cra_items, True, origen=f"Requisición de Compra ({job})", hook=False)
+            if ccode != 200: return jsonify({"error": "Consignación: " + str(cbody.get("error"))}), ccode
+            cra_num = cbody["order_number"]
+        if ra_items:
+            body, code = _reassign_create_order("", True, ra_items, origen=f"Requisición de Compra ({job})")
+            if code != 200:
+                return jsonify({**body, "error": (body.get("error") or "Error") + (f" (la orden de Consignación {cra_num} sí se creó)" if cra_num else "")}), code
+        body["order_number_consignacion"] = cra_num
+        body.setdefault("order_number", None)
+        try: _sincronizar_apartados_reasignaciones()          # rev91: queda apartado para el Job (Stock y Consignación)
         except Exception as e: print(f"[REASIG→APARTADOS] {e}")
+        try: _kpi_foto_inventarios_async()
+        except Exception: pass
         # Descontar de la requisición lo reasignado (antes no se hacía y el renglón seguía
         # pidiendo la cantidad completa → riesgo de comprar dos veces).
         if rows_by_id and _orm and _orm.DB_ENABLED:
@@ -16368,8 +16406,12 @@ def api_requisiciones_reasignar_stock():
                     if not row: continue
                     d = row.data
                     d["cantidad_reasignada"] = float(d.get("cantidad_reasignada") or 0) + res["asignado"]
-                    d.setdefault("reasignaciones", []).append({"order_number": body["order_number"], "cantidad": res["asignado"],
-                                                               "fecha": ahora, "usuario": session.get("user", "")})
+                    if res.get("asignado_stock"):
+                        d.setdefault("reasignaciones", []).append({"order_number": body["order_number"], "cantidad": res["asignado_stock"],
+                                                                   "fecha": ahora, "usuario": session.get("user", ""), "origen": "Stock"})
+                    if res.get("asignado_consig"):
+                        d.setdefault("reasignaciones", []).append({"order_number": cra_num, "cantidad": res["asignado_consig"],
+                                                                   "fecha": ahora, "usuario": session.get("user", ""), "origen": "Consignación"})
                     _req_aplicar_estatus(d, row)
                     pend = _req_con_pendiente(d)["cantidad_pendiente"]
                     row.data = d
@@ -16380,7 +16422,7 @@ def api_requisiciones_reasignar_stock():
             finally:
                 s.close()
         body["resultado"] = resultado
-        body["total"] = round(sum(i["quantity"] * i["unit_cost"] for i in ra_items), 2)
+        body["total"] = round(sum(i["quantity"] * i["unit_cost"] for i in ra_items + cra_items), 2)
         return jsonify(body)
     except Exception as e:
         return jsonify({"error": str(e)}), 500

@@ -527,12 +527,17 @@ def api_orders():
 
 @bp.route("/api/consignacion/reasignaciones", methods=["POST"])
 def api_create_order():
+    data = request.get_json() or {}
+    body, code = crear_orden(data.get("items") or [], data.get("is_new", True), data.get("order_number", ""))
+    return jsonify(body), code
+
+
+def crear_orden(items, is_new=True, order_number="", origen="Reasignación manual", hook=True):
+    """Crea (o amplía) una orden CRA y descuenta de Consignación. Regresa (body, código HTTP).
+    La usa también la Requisición de Compra (rev202) para reasignar desde Consignación."""
     try:
-        data = request.get_json() or {}
-        is_new = data.get("is_new", True)
-        items = data.get("items") or []
         if not items:
-            return jsonify({"error": "Sin items"}), 400
+            return {"error": "Sin items"}, 400
         now = _now().isoformat()
         with tx() as t:
             orders = t.load("orders")
@@ -543,28 +548,28 @@ def api_create_order():
                 key = (str(it.get("part_number", "")).strip().upper(), str(it.get("manufacturer", "")).strip().upper())
                 qty = int(it.get("quantity", 0) or 0)
                 if qty < 1:
-                    return jsonify({"error": f"Cantidad inválida para {key[0]}"}), 400
+                    return {"error": f"Cantidad inválida para {key[0]}"}, 400
                 if not str(it.get("job", "")).strip():
-                    return jsonify({"error": f"Falta el Job destino para {key[0]}"}), 400
+                    return {"error": f"Falta el Job destino para {key[0]}"}, 400
                 pedido[key] = pedido.get(key, 0) + qty
             by_key = {(r.get("part_number", ""), r.get("manufacturer", "")): r for r in records}
             for key, qty in pedido.items():
                 stk = by_key.get(key)
                 if not stk:
-                    return jsonify({"error": f"{key[0]} ({key[1]}) no existe en Consignación"}), 400
+                    return {"error": f"{key[0]} ({key[1]}) no existe en Consignación"}, 400
                 if int(stk.get("quantity", 0) or 0) < qty:
-                    return jsonify({"error": f"Existencia insuficiente de {key[0]}: hay {stk.get('quantity', 0)}, se piden {qty}"}), 400
+                    return {"error": f"Existencia insuficiente de {key[0]}: hay {stk.get('quantity', 0)}, se piden {qty}"}, 400
 
             if is_new:
                 order_number = t.next_folio()
                 order = {"order_number": order_number, "created_at": now, "items": [],
-                         "created_by": _current_user(), "origen": "Reasignación manual"}
+                         "created_by": _current_user(), "origen": origen}
                 orders.append(order)
             else:
-                order_number = str(data.get("order_number", "")).strip().upper()
+                order_number = str(order_number or "").strip().upper()
                 order = next((o for o in orders if o["order_number"] == order_number), None)
                 if not order:
-                    return jsonify({"error": "Orden no encontrada"}), 404
+                    return {"error": "Orden no encontrada"}, 404
 
             for it in items:
                 pnum = str(it.get("part_number", "")).strip().upper()
@@ -585,12 +590,12 @@ def api_create_order():
             order["updated_at"] = now
             t.save("orders", orders)
             t.save("items", records)
-        if HOOKS.get("despues_crear"):
+        if hook and HOOKS.get("despues_crear"):
             try: HOOKS["despues_crear"]()
             except Exception as e: print(f"[CONSIGNACIÓN] apartados: {e}")
-        return jsonify({"ok": True, "order_number": order_number, "order": order})
+        return {"ok": True, "order_number": order_number, "order": order}, 200
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return {"error": str(e)}, 500
 
 
 @bp.route("/api/consignacion/reasignaciones/<job_number>/total")
