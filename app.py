@@ -8684,6 +8684,137 @@ def _po_usd(record: dict, fx_all: dict) -> float:
     return subtotal   # can't convert — return as-is
 
 
+# ══ rev203: Excel de Purchase Orders de uno o varios Jobs (mismo formato que el de Work Hours) ══
+@app.route("/api/po/excel-jobs", methods=["GET"])
+def api_po_excel_jobs():
+    if not can("view", "po"): return jsonify({"error": "Sin permiso"}), 403
+    from openpyxl.utils import get_column_letter
+    jobs = [_wh_job_norm(j) for j in re.split(r"[,\s;]+", request.args.get("jobs") or "") if j.strip()]
+    jobs = list(dict.fromkeys(jobs))
+    if not jobs: return jsonify({"error": "Indica al menos un Job"}), 400
+    if len(jobs) > 60: return jsonify({"error": "Máximo 60 Jobs por archivo"}), 400
+    con_canc = request.args.get("canceladas") == "1"
+    def fd(v):
+        try: return datetime.date.fromisoformat(str(v or "")[:10])
+        except ValueError: return None
+    desde, hasta = fd(request.args.get("desde")), fd(request.args.get("hasta"))
+    def job_de(dest):
+        """Job pedido al que pertenece el renglón: igual al Job, o el Job principal («689» incluye 689-00, 689-01…)."""
+        d = _wh_job_norm(dest)
+        for j in jobs:
+            if d == j or ("-" not in j and d.startswith(j + "-")): return j
+        return None
+    fx_all = fx_load_all()
+    filas = []
+    anios = set(po_available_years() or [])
+    if _orm and _orm.DB_ENABLED:                       # en modo base de datos los años no están en archivos JSON
+        try:
+            s_ = _orm.get_session()
+            try: anios |= {int(y) for (y,) in s_.query(_orm.PurchaseOrder.year).distinct().all() if y}
+            finally: s_.close()
+        except Exception as e:
+            print(f"[PO EXCEL] años: {e}")
+    for y in sorted(anios):
+        for r in po_load(int(y)):
+            j = job_de(r.get("entregar_a"))
+            if not j: continue
+            if not con_canc and str(r.get("estatus") or "") == "Cancelada": continue
+            f = fd(r.get("fecha_doc"))
+            if desde and (not f or f < desde): continue
+            if hasta and (not f or f > hasta): continue
+            sub = float(r.get("subtotal") or 0)
+            moneda = str(r.get("moneda") or "MXN").upper()
+            try: usd = round(_po_usd(r, fx_all), 2)
+            except Exception: usd = None
+            if moneda == "MXN": mxn = sub
+            else:                                     # USD → MXN con el tipo de cambio del día (o el de la PO)
+                fx = fx_rate_for_date(r.get("fecha_recepcion") or r.get("fecha_doc") or "", fx_all) or (float(r.get("tipo_cambio") or 0) if float(r.get("tipo_cambio") or 0) > 1 else 0)
+                mxn = round(sub * fx, 2) if fx else None
+            filas.append({"job": j, "destino": _wh_job_norm(r.get("entregar_a")), "po": str(r.get("clave") or r.get("gpo_number") or ""),
+                          "fecha": f, "proveedor": r.get("nombre") or "", "part_number": r.get("part_number") or "",
+                          "descripcion": r.get("description") or "", "cantidad": r.get("quantity"), "precio": r.get("unit_price"),
+                          "moneda": moneda, "subtotal": sub, "tc": float(r.get("tipo_cambio") or 0) or None, "usd": usd, "mxn": round(mxn, 2) if mxn is not None else None,
+                          "estatus": r.get("estatus") or "", "recepcion": fd(r.get("fecha_recepcion")), "sae": r.get("po_sae") or "",
+                          "cpo": r.get("cpo") or "", "cotizacion": r.get("cotizaciones_ref") or "",
+                          "entrega_est": fd(r.get("fecha_entrega_estimada")), "anio": int(y)})
+    filas.sort(key=lambda x: (x["job"], x["fecha"] or datetime.date.min, x["po"]))
+    info_jobs = {_wh_job_norm(j.get("job_number")): j for j in scan_jobs()}
+    recibida = lambda x: str(x["estatus"]).lower().startswith("recepcion")
+
+    azul = PatternFill("solid", fgColor="1F3864"); gris = PatternFill("solid", fgColor="F2F2F2")
+    def encabezado(ws, cols, widths, fila=1):
+        for i, (c, w) in enumerate(zip(cols, widths), start=1):
+            cell = ws.cell(row=fila, column=i, value=c)
+            cell.font = Font(bold=True, color="FFFFFF"); cell.fill = azul
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.column_dimensions[get_column_letter(i)].width = w
+    def total_fila(ws):
+        for c in ws[ws.max_row]: c.font = Font(bold=True); c.fill = gris
+    wb = openpyxl.Workbook()
+    # ── Resumen por Job
+    ws = wb.active; ws.title = "Resumen"
+    ws["A1"] = "Purchase Orders por Job"; ws["A1"].font = Font(bold=True, size=14, color="C8102E")
+    rango = f"{desde.isoformat() if desde else 'inicio'} a {hasta.isoformat() if hasta else 'hoy'}"
+    ws["A2"] = (f"Jobs: {', '.join(jobs)} · Periodo (fecha del documento): {rango} · "
+                f"{'Incluye' if con_canc else 'Sin'} canceladas · Generado {datetime.datetime.now():%d/%m/%Y %H:%M} por {session.get('user', '')}")
+    ws["A2"].font = Font(italic=True, color="777777")
+    encabezado(ws, ["JOB", "CLIENTE", "DESCRIPCIÓN", "ESTATUS JOB", "PM", "POs", "RENGLONES", "PROVEEDORES", "TOTAL (USD)",
+                    "RECEPCIONADO (USD)", "POR RECIBIR (USD)", "TOTAL (MXN)", "PRIMERA PO", "ÚLTIMA PO"],
+               [12, 22, 36, 11, 20, 8, 11, 12, 15, 17, 16, 15, 13, 13], fila=4)
+    T = {"usd": 0.0, "rec": 0.0, "mxn": 0.0}
+    for jn in jobs:
+        fs = [x for x in filas if x["job"] == jn]
+        j = info_jobs.get(jn) or (next((v for k, v in info_jobs.items() if k.startswith(jn + "-")), {}) if "-" not in jn else {})
+        usd = sum(x["usd"] or 0 for x in fs); rec = sum(x["usd"] or 0 for x in fs if recibida(x)); mxn = sum(x["mxn"] or 0 for x in fs)
+        fechas = [x["fecha"] for x in fs if x["fecha"]]
+        nombre_job = j.get("customer", "") or ("" if j or "-" not in jn else "(no existe en Jobs)")
+        ws.append([jn, nombre_job, j.get("description", ""), j.get("status", ""), j.get("pm", ""), len({x["po"] for x in fs}), len(fs),
+                   len({x["proveedor"] for x in fs}), round(usd, 2), round(rec, 2), round(usd - rec, 2), round(mxn, 2),
+                   min(fechas) if fechas else None, max(fechas) if fechas else None])
+        T["usd"] += usd; T["rec"] += rec; T["mxn"] += mxn
+    ws.append(["TOTAL", "", "", "", "", len({(x["po"]) for x in filas}), len(filas), len({x["proveedor"] for x in filas}),
+               round(T["usd"], 2), round(T["rec"], 2), round(T["usd"] - T["rec"], 2), round(T["mxn"], 2), None, None])
+    total_fila(ws)
+    for row in ws.iter_rows(min_row=5, max_row=ws.max_row):
+        for k in (8, 9, 10, 11): row[k].number_format = "$#,##0.00"
+        for k in (12, 13): row[k].number_format = "DD/MM/YYYY"
+    ws.freeze_panes = "A5"
+    sin_fx = [x for x in filas if x["usd"] is None]
+    if sin_fx:
+        ws.cell(row=ws.max_row + 2, column=1, value=f"⚠ {len(sin_fx)} renglón(es) sin tipo de cambio para convertir a USD (no suman en USD).").font = Font(color="B45309")
+    # ── Matrices (USD): proveedor × Job, mes × Job, estatus × Job
+    def matriz(titulo, encab, clave, ancho):
+        w = wb.create_sheet(titulo)
+        encabezado(w, [encab] + jobs + ["TOTAL"], [ancho] + [13] * len(jobs) + [14])
+        for k in sorted({clave(x) for x in filas}):
+            vals = [round(sum(x["usd"] or 0 for x in filas if clave(x) == k and x["job"] == jn), 2) for jn in jobs]
+            w.append([k] + [v or None for v in vals] + [round(sum(vals), 2)])
+        w.append(["TOTAL"] + [round(sum(x["usd"] or 0 for x in filas if x["job"] == jn), 2) for jn in jobs] + [round(T["usd"], 2)])
+        total_fila(w)
+        for row in w.iter_rows(min_row=2, max_row=w.max_row):
+            for c in row[1:]: c.number_format = "$#,##0.00"
+        w.freeze_panes = "B2"
+    matriz("Por proveedor", "PROVEEDOR (USD)", lambda x: x["proveedor"] or "(sin proveedor)", 34)
+    matriz("Por mes", "MES (USD)", lambda x: x["fecha"].strftime("%Y-%m") if x["fecha"] else "(sin fecha)", 12)
+    matriz("Por estatus", "ESTATUS (USD)", lambda x: x["estatus"] or "(sin estatus)", 20)
+    # ── Detalle
+    wd = wb.create_sheet("Detalle")
+    cols = ["JOB", "ENTREGAR A", "PO", "FECHA DOC.", "PROVEEDOR", "NO. PARTE", "DESCRIPCIÓN", "CANT.", "PRECIO UNIT.", "MONEDA",
+            "SUBTOTAL", "T. C.", "SUBTOTAL USD", "SUBTOTAL MXN", "ESTATUS", "F. RECEPCIÓN", "ENTREGA ESTIMADA", "PO SAE", "CPO", "COTIZACIÓN REF."]
+    encabezado(wd, cols, [11, 12, 12, 12, 30, 20, 40, 8, 12, 8, 13, 9, 14, 14, 14, 12, 14, 12, 12, 22])
+    for x in filas:
+        wd.append([x["job"], x["destino"], x["po"], x["fecha"], x["proveedor"], x["part_number"], x["descripcion"], x["cantidad"], x["precio"],
+                   x["moneda"], x["subtotal"], x["tc"], x["usd"], x["mxn"], x["estatus"], x["recepcion"], x["entrega_est"], x["sae"], x["cpo"], x["cotizacion"]])
+    for row in wd.iter_rows(min_row=2, max_row=wd.max_row):
+        for k in (3, 15, 16): row[k].number_format = "DD/MM/YYYY"
+        for k in (8, 10, 12, 13): row[k].number_format = "#,##0.00"
+    wd.freeze_panes = "A2"
+    wd.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(wd.max_row, 1)}"
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    nombre = "PO_" + ("_".join(jobs[:4]) + (f"_y{len(jobs)-4}mas" if len(jobs) > 4 else "")) + f"_{datetime.date.today():%Y-%m-%d}.xlsx"
+    return send_file(buf, as_attachment=True, download_name=re.sub(r"[^A-Za-z0-9_.-]", "", nombre),
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
 @app.route("/api/po/usd-view")
 def api_po_usd_view():
     """Return PO records with all amounts converted to USD."""

@@ -20126,6 +20126,41 @@ function whExcelGenerar(){
 }
 
 
+// ══ rev203: Purchase Orders — Excel de uno o varios Jobs (como el de Work Hours) ══
+let _pox = [], _poxJobs = null;
+async function poExcelJobsAbrir(){
+  document.getElementById('mo-po-excel').classList.add('on');
+  poExcelRender();
+  if(!_poxJobs){
+    try{ const d = await fetch('/api/jobs').then(r=>r.json()); _poxJobs = Array.isArray(d)?d:(d.jobs||d.records||[]); }catch(e){ _poxJobs = []; }
+    document.getElementById('pox-jobs').innerHTML = _poxJobs.map(j=>`<option value="${esc(j.job_number)}">${esc(j.customer||'')} · ${esc(j.description||'')}</option>`).join('');
+    poExcelRender();
+  }
+  setTimeout(()=>document.getElementById('pox-job').focus(), 50);
+}
+function poExcelAgregar(){
+  const el = document.getElementById('pox-job');
+  el.value.split(/[,;\s]+/).map(x=>x.trim().toUpperCase()).filter(Boolean).forEach(j=>{ if(!_pox.includes(j)) _pox.push(j); });
+  el.value = ''; poExcelRender();
+}
+function poExcelRender(){
+  const box = document.getElementById('pox-chips'); if(!box) return;
+  const existe = j => !_poxJobs || !j.includes('-') || _poxJobs.some(x=>String(x.job_number||'').toUpperCase()===j);
+  box.innerHTML = _pox.map((j,i)=>`<span style="display:inline-flex;align-items:center;gap:5px;background:${existe(j)?'rgba(37,105,160,.1)':'rgba(245,158,11,.15)'};border-radius:12px;padding:3px 10px;font-size:12px;font-family:'DM Mono',monospace" title="${!j.includes('-')?'Job principal: incluye todos sus subíndices':existe(j)?'':'No existe en Jobs (se buscará igual en Purchase Orders)'}">${esc(j)}${!j.includes('-')?' <span style="font-size:10px;color:var(--muted2)">(todos)</span>':''}<a href="#" onclick="_pox.splice(${i},1);poExcelRender();return false" style="color:var(--muted);text-decoration:none">✕</a></span>`).join('')
+    || '<span style="font-size:11px;color:var(--muted)">Ningún Job agregado</span>';
+}
+function poExcelGenerar(){
+  if(document.getElementById('pox-job').value.trim()) poExcelAgregar();
+  if(!_pox.length){ toast('Agrega al menos un Job','er'); return; }
+  const q = new URLSearchParams({jobs: _pox.join(',')});
+  const d = document.getElementById('pox-desde').value, h = document.getElementById('pox-hasta').value;
+  if(d) q.set('desde', d); if(h) q.set('hasta', h);
+  if(document.getElementById('pox-canc').checked) q.set('canceladas', '1');
+  const a = document.createElement('a'); a.href = '/api/po/excel-jobs?' + q.toString();
+  document.body.appendChild(a); a.click(); a.remove();
+  toast('Generando Excel…','ok',2500);
+}
+
 // rev98: días hábiles de un permiso (sin sábados, domingos ni festivos de ley), igual que el servidor
 function diasFestivosLFT(y){
   const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;

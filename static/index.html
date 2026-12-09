@@ -928,6 +928,7 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
       <button class="btn-sec" onclick="window.location.href='/api/po/template'" title="Plantilla con los campos que lee 'Cargar Excel'">⬇ Descargar plantilla Excel</button>
       <button class="btn-sec" onclick="saeDuplicadosAbrir()" title="No. de PO de SAE registrados en más de una orden">🔎 Duplicados SAE</button>
       <button class="btn-sec btn-export" onclick="poExportCSV()">Exportar CSV</button>
+      <button class="btn-sec" onclick="poExcelJobsAbrir()" title="Excel de las órdenes de compra de uno o varios Jobs">⬇ Excel por Job</button>
     </div>
   </aside>
   <div class="main-content">
@@ -1928,6 +1929,30 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
 </div>
 
 <!-- ── Modal: Excel de horas por Job (rev97) -->
+<!-- rev203: Excel de Purchase Orders por Job -->
+<div class="mo" id="mo-po-excel" style="z-index:150">
+  <div class="md" style="max-width:620px;width:calc(100% - 32px)">
+    <div class="mh"><h2>Excel de órdenes de compra por Job</h2><button class="px" onclick="closeMo('mo-po-excel')">Cerrar</button></div>
+    <div class="mb2">
+      <div class="fi"><label>Jobs</label>
+        <div id="pox-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px"></div>
+        <div style="display:flex;gap:6px"><input id="pox-job" list="pox-jobs" placeholder="Escribe un Job y Enter (puedes pegar varios separados por coma)" style="flex:1"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();poExcelAgregar();}" onchange="if(this.value.includes(',')||this.value.includes(' '))poExcelAgregar()">
+          <button type="button" class="btn-reload" onclick="poExcelAgregar()">Agregar</button></div>
+        <datalist id="pox-jobs"></datalist>
+      </div>
+      <div class="fr">
+        <div class="fi"><label>Desde (opcional)</label><input type="date" id="pox-desde"></div>
+        <div class="fi"><label>Hasta (opcional)</label><input type="date" id="pox-hasta"></div>
+      </div>
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer;margin:2px 0 8px"><input type="checkbox" id="pox-canc"> Incluir órdenes canceladas</label>
+      <div style="font-size:11px;color:var(--muted2)">Incluye todos los años; las fechas filtran por la fecha del documento. Un Job sin subíndice (p. ej. <b>689</b>) incluye todos sus subíndices.
+        Hojas: Resumen (POs, proveedores, total, recepcionado y por recibir por Job), Por proveedor, Por mes, Por estatus (en USD) y Detalle de renglones.</div>
+    </div>
+    <div class="mf"><button class="btn-new" onclick="poExcelGenerar()" style="width:auto;padding:9px 20px">⬇ Generar Excel</button></div>
+  </div>
+</div>
+
 <div class="mo" id="mo-wh-excel" style="z-index:150">
   <div class="md" style="max-width:620px;width:calc(100% - 32px)">
     <div class="mh"><h2>Excel de horas por Job</h2><button class="px" onclick="closeMo('mo-wh-excel')">Cerrar</button></div>
