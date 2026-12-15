@@ -27148,7 +27148,12 @@ def fp_jobs():
 
 FP_RUBROS = [("est_material_mecanico", "Material mecánico"), ("est_material_electrico", "Material eléctrico"),
              ("est_major_items", "Componentes mayores"), ("est_servicios_externos", "Servicios externos")]
-FP_BAL_KEYS = ("job", "ptsv", "target_compras", "compras", "n_oc", "ahorro", "ahorro_pct", "rubros", "portal", "fecha")
+FP_BAL_KEYS = ("job", "ptsv", "target_compras", "compras", "n_oc", "ahorro", "ahorro_pct", "rubros", "portal", "fecha", "jobs", "por_job", "sin_target")
+
+def _fp_sol_jobs(x):
+    """rev204: Jobs de una solicitud (lista «jobs»; las anteriores solo tienen «job»)."""
+    L = [str(j).strip().upper() for j in (x.get("jobs") or []) if str(j).strip()]
+    return L or [j.strip().upper() for j in str(x.get("job") or "").split(",") if j.strip()]
 
 def _fp_balance(job):
     """rev184: resultado COMERCIAL del Job (sin venta/CPO): Target Compras de Configurar Proyecto ▸ Presupuesto,
@@ -27167,7 +27172,7 @@ def _fp_balance(job):
         compras, n_oc = round(float(d.get("purchasing_total") or 0), 2), len(d.get("po_items") or [])
     except Exception as e:
         print(f"[FIRMAS] compras {jn}: {e}"); compras, n_oc = 0.0, 0
-    sols = [x for x in (_fp_get("solicitudes", []) or []) if x.get("job", "").upper() == jn.upper()]
+    sols = [x for x in (_fp_get("solicitudes", []) or []) if jn.upper() in _fp_sol_jobs(x)]
     return {"job": jn, "ptsv": ptsv, "target_compras": tc, "compras": compras, "n_oc": n_oc,
             "ahorro": round(tc - compras, 2) if tc is not None else None,
             "ahorro_pct": round((tc - compras) / tc * 100, 1) if tc else None,
@@ -27178,6 +27183,41 @@ def _fp_balance(job):
                        "n_pendientes": sum(1 for x in sols if x.get("estatus") == "Pendiente")},
             "fecha": _fp_ahora()}
 
+def _fp_balance_multi(jobs):
+    """rev204: resultado comercial de uno o varios Jobs. Con varios se suman Target Compras, compras y rubros
+    (los Jobs sin Target Compras no suman target: se listan en «sin_target») y se incluye el detalle por Job."""
+    bs = []
+    for j in jobs:
+        b = _fp_balance(j)
+        if b: bs.append(b)
+    if not bs: return None
+    if len(bs) == 1:
+        b = dict(bs[0]); b.update({"jobs": [b["job"]], "por_job": [], "sin_target": []}); return b
+    con = [b for b in bs if b.get("target_compras") is not None]
+    tc = round(sum(float(b["target_compras"]) for b in con), 2) if con else None
+    compras = round(sum(float(b.get("compras") or 0) for b in bs), 2)
+    comp_t = round(sum(float(b.get("compras") or 0) for b in con), 2)        # el ahorro solo con los Jobs que tienen target
+    rub = {}
+    for b in bs:
+        for r in b.get("rubros") or []: rub[r["rubro"]] = round(rub.get(r["rubro"], 0) + float(r.get("disponible") or 0), 2)
+    sols, vistos = [], set()
+    for x in (_fp_get("solicitudes", []) or []):
+        if x.get("id") not in vistos and set(_fp_sol_jobs(x)) & {b["job"].upper() for b in bs}:
+            vistos.add(x.get("id")); sols.append(x)
+    ptsv = sorted({b["ptsv"] for b in bs if b.get("ptsv")})
+    return {"job": ", ".join(b["job"] for b in bs), "jobs": [b["job"] for b in bs], "ptsv": ", ".join(ptsv),
+            "target_compras": tc, "compras": compras, "n_oc": sum(int(b.get("n_oc") or 0) for b in bs),
+            "ahorro": round(tc - comp_t, 2) if tc is not None else None,
+            "ahorro_pct": round((tc - comp_t) / tc * 100, 1) if tc else None,
+            "rubros": [{"rubro": n, "disponible": rub[n]} for _k, n in FP_RUBROS if n in rub],
+            "portal": {"autorizadas_usd": round(sum(float(x.get("monto_usd") or 0) for x in sols if x.get("estatus") == "Autorizada"), 2),
+                       "pendientes_usd": round(sum(float(x.get("monto_usd") or 0) for x in sols if x.get("estatus") == "Pendiente"), 2),
+                       "n_autorizadas": sum(1 for x in sols if x.get("estatus") == "Autorizada"),
+                       "n_pendientes": sum(1 for x in sols if x.get("estatus") == "Pendiente")},
+            "por_job": [{k: b.get(k) for k in ("job", "ptsv", "target_compras", "compras", "n_oc", "ahorro", "ahorro_pct")} for b in bs],
+            "sin_target": [b["job"] for b in bs if b.get("target_compras") is None],
+            "fecha": _fp_ahora()}
+
 def _fp_bal_publico(b):
     """Solo datos comerciales (las solicitudes anteriores a rev184 guardaban también venta y resultado operativo)."""
     return {k: (b or {}).get(k) for k in FP_BAL_KEYS}
@@ -27185,7 +27225,7 @@ def _fp_bal_publico(b):
 @app.route("/firmas/api/balance/<job>", methods=["GET"])
 @_fp_req()
 def fp_balance(job):
-    b = _fp_balance(job)
+    b = _fp_balance_multi([j.strip() for j in str(job).split(",") if j.strip()][:30])
     if not b: return jsonify({"error": "Job no encontrado"}), 404
     return jsonify(b)
 
@@ -27202,8 +27242,9 @@ def _fp_visible(s, u):
 
 def _fp_resumen(s, u):
     mio = next((f for f in s.get("firmantes") or [] if f["usuario"] == u["usuario"]), None)
-    r = {k: s.get(k) for k in ("id", "job", "cliente", "proveedor", "folio_cotizacion", "concepto", "monto", "moneda", "monto_usd", "estatus",
+    r = {k: s.get(k) for k in ("id", "job", "jobs", "cliente", "proveedor", "folio_cotizacion", "concepto", "monto", "moneda", "monto_usd", "estatus",
                                "creado", "creado_por", "creado_por_nombre", "cerrado", "archivo")}
+    r["jobs"] = _fp_sol_jobs(s)
     r["firmantes"] = [{k: f.get(k) for k in ("usuario", "nombre", "decision", "fecha")} for f in s.get("firmantes") or []]
     r["mi_turno"] = bool(mio and not mio.get("decision") and s.get("estatus") == "Pendiente")
     return r
@@ -27228,9 +27269,15 @@ def fp_crear():
     if len(raw) > FP_MAX_BYTES: return jsonify({"error": "El archivo no debe pasar de 15 MB"}), 400
     try: d = json.loads(request.form.get("datos") or "{}")
     except ValueError: return jsonify({"error": "Datos inválidos"}), 400
-    job = str(d.get("job") or "").strip().upper()
     jobs = {j["job_number"].upper(): j for j in scan_jobs() if str(j.get("status") or "").upper() == "WIP"}
-    if job not in jobs: return jsonify({"error": "Elige un Job en WIP"}), 400
+    sel = []                                                                    # rev204: uno o varios Jobs
+    for x in (d.get("jobs") if isinstance(d.get("jobs"), list) else [d.get("job")]):
+        x = str(x or "").strip().upper()
+        if x and x not in sel: sel.append(x)
+    if not sel: return jsonify({"error": "Elige al menos un Job en WIP"}), 400
+    malos = [x for x in sel if x not in jobs]
+    if malos: return jsonify({"error": f"Job(s) que no están en WIP: {', '.join(malos)}"}), 400
+    job = ", ".join(sel)
     try: monto = round(float(d.get("monto")), 2)
     except (TypeError, ValueError): monto = 0
     if monto <= 0: return jsonify({"error": "Captura el valor de la cotización"}), 400
@@ -27258,7 +27305,7 @@ def fp_crear():
             return jsonify({"error": f"Indica la nueva cantidad de «{aj['item']}»"}), 400
         ajustes.append(aj)
     sha = hashlib.sha256(raw).hexdigest()
-    bal = _fp_balance(job) or {}
+    bal = _fp_balance_multi(sel) or {}
     with lock:
         L = _fp_get("solicitudes", []) or []
         n = max([int(str(s["id"]).split("-")[-1]) for s in L if str(s.get("id", "")).startswith("SF-")] + [0]) + 1
@@ -27268,7 +27315,9 @@ def fp_crear():
         if _orm and _orm.DB_ENABLED:                                     # respaldo del documento en la base
             import base64 as _b64
             _kpi_snap_set(f"firmasdoc:{sid}", {"nombre": nombre, "b64": _b64.b64encode(raw).decode()})
-        s = {"id": sid, "job": job, "cliente": jobs[job].get("customer", ""), "job_descripcion": jobs[job].get("description", ""),
+        s = {"id": sid, "job": job, "jobs": sel,
+             "cliente": ", ".join(dict.fromkeys(c for c in (jobs[x].get("customer", "") for x in sel) if c)),
+             "job_descripcion": " · ".join(f"{x}: {jobs[x].get('description', '')}" if len(sel) > 1 else jobs[x].get("description", "") for x in sel),
              "proveedor": str(d.get("proveedor") or "").strip()[:120], "folio_cotizacion": str(d.get("folio_cotizacion") or "").strip()[:60],
              "concepto": str(d.get("concepto") or "").strip()[:300], "monto": monto, "moneda": moneda, "tipo_cambio": tc, "monto_usd": monto_usd,
              "notas": str(d.get("notas") or "").strip()[:3000], "ajustes": ajustes, "firmantes": firm,
@@ -27291,6 +27340,7 @@ def fp_detalle(sid):
     _L, s = _fp_buscar(sid)
     if not s or not _fp_visible(s, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
     r = dict(s); mt = _fp_resumen(s, g.fp)["mi_turno"]; r["mi_turno"] = mt; r["balance"] = _fp_bal_publico(s.get("balance"))
+    r["jobs"] = _fp_sol_jobs(s)
     r["firmantes"] = [{k: v for k, v in f.items() if k not in ("navegador",)} for f in s.get("firmantes") or []]
     r["puede_cancelar"] = s["estatus"] == "Pendiente" and (g.fp["rol"] == "Administrador" or s["creado_por"] == g.fp["usuario"])
     return jsonify(r)
@@ -27402,6 +27452,11 @@ def fp_hoja(sid):
     tcomp = b.get("target_compras"); ah = b.get("ahorro")
     desp = (float(ah) - float(s["monto_usd"])) if ah is not None else None
     rub = "".join(f"<tr><td>{e(r['rubro'])}</td><td class=r>{m(r['disponible'])}</td></tr>" for r in b.get("rubros") or [])
+    def _fila_job(x):
+        pt = (" · " + e(x["ptsv"])) if x.get("ptsv") else ""
+        return (f"<tr><td>{e(x['job'])}{pt}</td><td class=r>{m(x.get('target_compras'))}</td>"
+                f"<td class=r>{m(x.get('compras'))} ({x.get('n_oc') or 0} OC)</td><td class=r>{m(x.get('ahorro'))}</td></tr>")
+    pj = "".join(_fila_job(x) for x in b.get("por_job") or [])
     filas_aj = "".join(f"<tr><td>{e(a['accion_txt'])}</td><td>{e(a['item'])}</td><td class=r>{e(str(a.get('cantidad_actual') if a.get('cantidad_actual') is not None else ''))}</td>"
                        f"<td class=r>{e(str(a.get('cantidad_nueva') if a.get('cantidad_nueva') is not None else ''))}</td><td>{e(a.get('nota') or '')}</td></tr>" for a in s.get("ajustes") or [])
     col = {"Autorizada": "#15803d", "Rechazada": "#c8102e", "Cancelada": "#64748b"}
@@ -27430,10 +27485,12 @@ def fp_hoja(sid):
       <div style="grid-column:1/3"><b>Documento</b>{e(s['archivo']['nombre'])} · SHA-256 <span style="font-family:monospace;font-size:9px">{s['archivo']['sha256']}</span></div></div>
     {f"<h2>Notas</h2><div style='white-space:pre-wrap'>{e(s['notas'])}</div>" if s.get('notas') else ''}
     {f"<h2>Ajustes a la cotización</h2><table><tr><th>Acción</th><th>Ítem</th><th class=r>Cant. actual</th><th class=r>Cant. nueva</th><th>Nota</th></tr>{filas_aj}</table>" if filas_aj else ''}
-    <h2>Resultado comercial del Job al crear la solicitud ({e((b.get('fecha') or s['creado'])[:10])}, USD){f" · {e(b['ptsv'])}" if b.get('ptsv') else ''}</h2><table>
+    <h2>Resultado comercial {"de los Jobs" if len(_fp_sol_jobs(s)) > 1 else "del Job"} al crear la solicitud ({e((b.get('fecha') or s['creado'])[:10])}, USD){f" · {e(b['ptsv'])}" if b.get('ptsv') else ''}</h2><table>
       <tr><td>Target Compras</td><td class=r>{m(tcomp)}</td><td>Purchase Orders ({b.get('n_oc') or 0} OC)</td><td class=r>{m(b.get('compras'))}</td></tr>
       <tr><td><b>Ahorro comercial actual</b></td><td class=r><b>{m(ah)}</b>{f" ({b['ahorro_pct']}%)" if b.get('ahorro_pct') is not None else ''}</td>
           <td><b>Después de esta cotización</b></td><td class=r><b style="color:{'#c8102e' if (desp or 0) < 0 else '#15803d'}">{m(desp)}</b>{f" ({desp / float(tcomp) * 100:.1f}%)" if desp is not None and tcomp else ''}</td></tr></table>
+    {f"<table style='margin-top:4px'><tr><th>Job</th><th class=r>Target Compras</th><th class=r>Purchase Orders</th><th class=r>Ahorro</th></tr>{pj}</table>" if pj else ''}
+    {f"<div class=sub>Sin Target Compras (no suman al ahorro): {e(', '.join(b['sin_target']))}</div>" if b.get('sin_target') else ''}
     {f"<table style='margin-top:4px'><tr><th>Composición del Target Compras</th><th class=r>Disponible</th></tr>{rub}</table>" if rub else ''}
     <h2>Firmas</h2><div class="firmas">{firmas}</div>
     {notas_ad}

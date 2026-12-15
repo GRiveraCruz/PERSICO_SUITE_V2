@@ -155,13 +155,13 @@ function vRegistro(){
       <a class="btn" href="/firmas/api/registro.csv" style="text-decoration:none;color:inherit">⬇ Exportar CSV</a></div>
     <div class="grid3" style="margin-top:8px"><div><label>Buscar</label><input id="rq" placeholder="Folio, folio de oferta, Job, proveedor, concepto…" oninput="filtrarReg()"></div>
       <div><label>Estatus</label><select id="rs" onchange="filtrarReg()"><option value="">Todos</option><option>Pendiente</option><option>Autorizada</option><option>Rechazada</option><option>Cancelada</option></select></div>
-      <div><label>Job</label><select id="rj" onchange="filtrarReg()"><option value="">Todos</option>${[...new Set(SOLS.map(s=>s.job))].sort().map(j=>`<option>${esc(j)}</option>`).join('')}</select></div></div>
+      <div><label>Job</label><select id="rj" onchange="filtrarReg()"><option value="">Todos</option>${[...new Set(SOLS.flatMap(s=>s.jobs&&s.jobs.length?s.jobs:[s.job]))].sort().map(j=>`<option>${esc(j)}</option>`).join('')}</select></div></div>
     <table style="margin-top:12px">${CAB}<tbody id="rtb"></tbody></table><div class="sub" id="rtot" style="margin-top:8px"></div></div>`;
   filtrarReg();
 }
 function filtrarReg(){
   const q = ($('#rq').value||'').toLowerCase(), st = $('#rs').value, jb = $('#rj').value;
-  const L = SOLS.filter(s=>(!st||s.estatus===st) && (!jb||s.job===jb) && (!q || [s.id,s.job,s.cliente,s.proveedor,s.concepto,s.folio_cotizacion,s.creado_por_nombre].join(' ').toLowerCase().includes(q)));
+  const L = SOLS.filter(s=>(!st||s.estatus===st) && (!jb||(s.jobs&&s.jobs.length?s.jobs:[s.job]).includes(jb)) && (!q || [s.id,s.job,s.cliente,s.proveedor,s.concepto,s.folio_cotizacion,s.creado_por_nombre].join(' ').toLowerCase().includes(q)));
   $('#rtb').innerHTML = L.map(filaSol).join('') || '<tr><td colspan="8" class="vac">Sin cotizaciones.</td></tr>';
   $('#rtot').textContent = `${L.length} cotización(es) · ${usd(L.reduce((a,s)=>a+(+s.monto_usd||0),0))} USD · autorizadas: ${usd(L.filter(s=>s.estatus==='Autorizada').reduce((a,s)=>a+(+s.monto_usd||0),0))} USD`;
 }
@@ -173,12 +173,17 @@ function balanceHTML(b, montoUsd){
   const pct = v => t ? (v/t*100).toFixed(1)+'%' : '';
   const p = b.portal||{}, col = ['#2569a0','#d97706','#7c3aed','#0d9488'];
   const rub = b.rubros||[], tot = rub.reduce((a,r)=>a+(+r.disponible||0),0);
-  if(t==null) return `<div style="margin-top:8px;padding:10px;border-radius:10px;background:#fef3c7;color:var(--amber)">⚠ El Job no tiene Target Compras en Configurar Proyecto ▸ Presupuesto. Compras registradas: <b>${usd(b.compras)}</b> (${b.n_oc||0} OC).</div>`;
-  return `<div class="bal" style="grid-template-columns:repeat(3,1fr)">
+  const pj = (b.por_job||[]).length ? `<table style="font-size:13px;margin-top:8px"><tr><th>Job</th><th class="r">Target compras</th><th class="r">Purchase orders</th><th class="r">Ahorro</th></tr>
+      ${b.por_job.map(x=>`<tr><td class="mono">${esc(x.job)}${x.ptsv?` <span class="sub" style="font-size:11px">${esc(x.ptsv)}</span>`:''}</td><td class="r mono">${x.target_compras==null?'<span class="sub">sin target</span>':usd(x.target_compras)}</td>
+        <td class="r mono">${usd(x.compras)} <span class="sub" style="font-size:11px">${x.n_oc||0} OC</span></td><td class="r mono" style="color:${(x.ahorro||0)<0?'var(--red)':'inherit'}">${x.ahorro==null?'—':usd(x.ahorro)}</td></tr>`).join('')}</table>
+      ${(b.sin_target||[]).length?`<div class="sub" style="font-size:12px;color:var(--amber)">⚠ Sin Target Compras (no suman al ahorro): ${esc(b.sin_target.join(', '))}</div>`:''}` : '';
+  if(t==null) return pj + `<div style="margin-top:8px;padding:10px;border-radius:10px;background:#fef3c7;color:var(--amber)">⚠ ${(b.jobs||[]).length>1?'Ninguno de los Jobs tiene':'El Job no tiene'} Target Compras en Configurar Proyecto ▸ Presupuesto. Compras registradas: <b>${usd(b.compras)}</b> (${b.n_oc||0} OC).</div>`;
+  return `${(b.jobs||[]).length>1?`<div class="sub" style="font-size:12px;margin-top:6px"><b>Consolidado de ${b.jobs.length} Jobs</b></div>`:''}<div class="bal" style="grid-template-columns:repeat(3,1fr)">
       <div style="background:#e8f0f8"><small>Target compras</small><b>${usd(t)}</b>${b.ptsv?`<div class="sub" style="font-size:11px">${esc(b.ptsv)}</div>`:''}</div>
       <div><small>Purchase orders</small><b>${usd(b.compras)}</b><div class="sub" style="font-size:11px">${b.n_oc||0} OC(s)</div></div>
       <div style="background:${(ah||0)<0?'#fee2e2':'#ecfdf5'}"><small>Ahorro comercial</small><b style="color:${(ah||0)<0?'var(--red)':'var(--green)'}">${usd(ah)}</b>
         <div class="sub" style="font-size:11px">${(ah||0)<0?'▼ Excedió el target':'▲ Dentro del target'}${b.ahorro_pct!=null?' · '+b.ahorro_pct+'%':''}</div></div></div>
+    ${pj}
     ${tot?`<div style="margin-top:10px"><div class="sub" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--red)">Composición del target compras</div>
       <div style="display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0">${rub.map((r,i)=>r.disponible?`<div title="${esc(r.rubro)}" style="width:${r.disponible/tot*100}%;background:${col[i]}"></div>`:'').join('')}</div>
       <table style="font-size:13px">${rub.map((r,i)=>`<tr><td style="padding:4px 6px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${col[i]};margin-right:6px"></span>${esc(r.rubro)}</td>
@@ -193,11 +198,15 @@ function balanceHTML(b, montoUsd){
 // ── Nueva solicitud ──
 let NV = {ajustes:[], bal:null, tc:null};
 async function vNueva(){
-  NV = {ajustes:[], bal:null, tc:null};
-  $('#main').innerHTML = `<div class="card"><h2>Nueva solicitud de firma</h2><div class="sub">1 · Documento → 2 · Job → 3 · Valor y ajustes → 4 · Firmantes → Enviar</div></div>
+  NV = {ajustes:[], bal:null, tc:null, jobs:[]};
+  $('#main').innerHTML = `<div class="card"><h2>Nueva solicitud de firma</h2><div class="sub">1 · Documento → 2 · Job(s) → 3 · Valor y ajustes → 4 · Firmantes → Enviar</div></div>
    <div class="card"><b>1 · Cotización</b><label>Archivo (PDF, Word, Excel o imagen · máx. 15 MB)</label><input type="file" id="nf" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg">
      <div class="grid3"><div><label>Proveedor</label><input id="npr"></div><div><label>Folio de la oferta</label><input id="nfo"></div><div><label>Concepto</label><input id="nco" placeholder="Ej. Maquinado de placas"></div></div></div>
-   <div class="card"><b>2 · Job (WIP)</b><label>Job</label><select id="nj" onchange="nvJob()"><option value="">Cargando…</option></select><div id="nbal" class="sub" style="margin-top:8px">Selecciona el Job para ver su resultado comercial (Target Compras).</div></div>
+   <div class="card"><b>2 · Job(s) en WIP</b><div class="sub">Puedes seleccionar uno o varios Jobs; con varios, el resultado comercial se muestra consolidado y por Job.</div>
+     <div id="njsel" class="fila" style="flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+     <label>Buscar Job</label><input id="njq" placeholder="Número, cliente o descripción…" oninput="nvJobsRender()">
+     <div id="njl" style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:6px;padding:4px 8px">Cargando…</div>
+     <div id="nbal" class="sub" style="margin-top:8px">Selecciona el Job para ver su resultado comercial (Target Compras).</div></div>
    <div class="card"><b>3 · Valor de la cotización</b>
      <div class="grid3"><div><label>Valor (subtotal sin IVA)</label><input id="nm" type="number" min="0" step="0.01" oninput="nvImpacto()"></div>
        <div><label>Moneda</label><select id="nmo" onchange="nvImpacto()"><option>USD</option><option>MXN</option></select></div>
@@ -209,17 +218,33 @@ async function vNueva(){
    <div class="card fila" style="justify-content:flex-end"><div class="err" id="nerr" style="flex:1"></div><button class="btn btn-p" id="nbtn" onclick="nvEnviar()">Enviar solicitud de firma</button></div>`;
   const [j, u, tc] = await Promise.all([api('GET','/jobs'), api('GET','/usuarios'), api('GET','/tipo-cambio')]);
   JOBS = j.jobs||[]; FIRMANTES = (u.usuarios||[]).filter(x=>x.activo!==false && x.usuario!==YO.usuario); NV.tc = tc.tipo_cambio;
-  $('#nj').innerHTML = '<option value="">— Elige el Job —</option>' + JOBS.map(x=>`<option value="${esc(x.job)}">${esc(x.job)} — ${esc(x.cliente)} ${x.descripcion?'· '+esc(x.descripcion).slice(0,50):''}</option>`).join('');
+  nvJobsRender();
   $('#nfi').innerHTML = FIRMANTES.map(x=>`<label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink);font-weight:500;margin:6px 0">
      <input type="checkbox" class="nfc" value="${esc(x.usuario)}" style="width:auto"> ${esc(x.nombre||x.usuario)} <span class="sub">${esc(x.puesto||'')} · ${esc(x.rol)}</span></label>`).join('') || '<div class="err">No hay otros usuarios activos. Pide al Administrador que los dé de alta.</div>';
   if(NV.tc) $('#ntc').value = Number(NV.tc).toFixed(4);
   nvAjRender();
 }
+function nvJobsRender(){
+  const q = ($('#njq').value||'').toLowerCase();
+  const L = JOBS.filter(x=>!q || [x.job,x.cliente,x.descripcion].join(' ').toLowerCase().includes(q));
+  $('#njl').innerHTML = L.map(x=>`<label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13.5px;color:var(--ink);font-weight:500;margin:5px 0;cursor:pointer">
+     <input type="checkbox" style="width:auto" ${NV.jobs.includes(x.job)?'checked':''} onchange="nvJobTog('${esc(x.job)}', this.checked)">
+     <b class="mono">${esc(x.job)}</b> <span>${esc(x.cliente||'')}</span> <span class="sub">${esc((x.descripcion||'').slice(0,60))}</span></label>`).join('') || '<div class="sub" style="padding:6px">Sin Jobs en WIP que coincidan.</div>';
+  $('#njsel').innerHTML = NV.jobs.length ? NV.jobs.map(j=>`<span class="st" style="background:#e8f0f8;color:#1f3864;cursor:pointer" title="Quitar" onclick="nvJobTog('${esc(j)}', false)">${esc(j)} ✕</span>`).join('')
+    : '<span class="sub">Ningún Job seleccionado.</span>';
+}
+let _nvJobSeq = 0;
+async function nvJobTog(j, on){
+  NV.jobs = (on ? [...new Set([...NV.jobs, j])] : NV.jobs.filter(x=>x!==j)).sort();
+  nvJobsRender(); await nvJob();
+}
 async function nvJob(){
-  const j = $('#nj').value; NV.bal = null;
-  if(!j){ $('#nbal').innerHTML = 'Selecciona el Job para ver su resultado comercial (Target Compras).'; return; }
+  NV.bal = null; const sel = NV.jobs.slice(), n = ++_nvJobSeq;
+  if(!sel.length){ $('#nbal').innerHTML = 'Selecciona el Job para ver su resultado comercial (Target Compras).'; return; }
   $('#nbal').textContent = 'Calculando balance…';
-  NV.bal = await api('GET','/balance/'+encodeURIComponent(j)); nvImpacto();
+  const b = await api('GET','/balance/'+encodeURIComponent(sel.join(',')));
+  if(n !== _nvJobSeq) return;                                  // llegó una selección más reciente
+  NV.bal = b; nvImpacto();
 }
 function nvMontoUsd(){
   const v = parseFloat($('#nm').value)||0, mxn = $('#nmo').value==='MXN', tc = parseFloat($('#ntc').value)||0;
@@ -243,15 +268,15 @@ async function nvEnviar(){
   const err = m => { $('#nerr').textContent = m; return false; };
   const f = $('#nf').files[0]; if(!f) return err('Adjunta la cotización');
   if(f.size > 15*1024*1024) return err('El archivo pasa de 15 MB');
-  const job = $('#nj').value; if(!job) return err('Elige el Job');
+  const jobs = NV.jobs.slice(); if(!jobs.length) return err('Elige al menos un Job'); const job = jobs.join(', ');
   const monto = parseFloat($('#nm').value)||0; if(monto<=0) return err('Captura el valor de la cotización');
   if($('#nmo').value==='MXN' && !(parseFloat($('#ntc').value)>1)) return err('Captura el tipo de cambio');
   const firmantes = [...document.querySelectorAll('.nfc:checked')].map(c=>c.value); if(!firmantes.length) return err('Selecciona al menos un firmante');
   for(const a of NV.ajustes){ if(!a.item.trim()) return err('Cada ajuste necesita el ítem'); if(['aumentar','reducir'].includes(a.accion) && a.cantidad_nueva==='') return err(`Indica la nueva cantidad de «${a.item}»`); }
   err('');
-  if(!confirm(`¿Enviar la solicitud de firma por ${usd(monto)} ${$('#nmo').value} del Job ${job} a ${firmantes.length} firmante(s)?`)) return;
+  if(!confirm(`¿Enviar la solicitud de firma por ${usd(monto)} ${$('#nmo').value} ${jobs.length>1?'de los Jobs':'del Job'} ${job} a ${firmantes.length} firmante(s)?`)) return;
   const fd = new FormData(); fd.append('archivo', f);
-  fd.append('datos', JSON.stringify({job, monto, moneda:$('#nmo').value, tipo_cambio:$('#ntc').value, proveedor:$('#npr').value, folio_cotizacion:$('#nfo').value,
+  fd.append('datos', JSON.stringify({job: jobs[0], jobs, monto, moneda:$('#nmo').value, tipo_cambio:$('#ntc').value, proveedor:$('#npr').value, folio_cotizacion:$('#nfo').value,
     concepto:$('#nco').value, notas:$('#nno').value, ajustes:NV.ajustes, firmantes}));
   const b = $('#nbtn'); b.disabled = true; b.textContent = 'Enviando…';
   try{ const d = await api('POST','/solicitudes', fd, true); if(d.error) return err(d.error);
@@ -271,7 +296,7 @@ async function verSol(id){
       <div style="flex:1"></div><a class="btn" href="/firmas/api/solicitudes/${id}/hoja" target="_blank" style="text-decoration:none;color:inherit">🖨 Hoja de autorización (PDF)</a></div>
     <div class="sub">Solicitó ${esc(s.creado_por_nombre||s.creado_por)} · ${fdt(s.creado)}</div>
     <div class="grid2" style="margin-top:12px">
-      <div><label>Job</label><b class="mono">${esc(s.job)}</b> · ${esc(s.cliente||'')}<div class="sub">${esc(s.job_descripcion||'')}</div>
+      <div><label>${(s.jobs||[]).length>1?'Jobs':'Job'}</label><b class="mono">${esc(s.job)}</b> · ${esc(s.cliente||'')}<div class="sub">${esc(s.job_descripcion||'')}</div>
         <label>Proveedor · folio de la oferta</label>${esc(s.proveedor||'—')} · ${esc(s.folio_cotizacion||'—')}
         <label>Concepto</label>${esc(s.concepto||'—')}
         <label>Valor</label><b style="font-size:20px">${usd(s.monto)} ${s.moneda}</b>${s.moneda==='MXN'?` <span class="sub">TC ${Number(s.tipo_cambio).toFixed(4)} = ${usd(s.monto_usd)} USD</span>`:''}
@@ -280,8 +305,8 @@ async function verSol(id){
         ${esPdf?`<iframe src="${url}" style="width:100%;height:320px;border:1px solid var(--line);border-radius:8px;margin-top:6px"></iframe>`:esImg?`<img src="${url}" style="max-width:100%;max-height:320px;margin-top:6px;border-radius:8px">`:''}</div></div>
     ${(s.ajustes||[]).length?`<label>Ajustes a la cotización</label><table><tr><th>Acción</th><th>Ítem</th><th class="r">Cant. actual</th><th class="r">Cant. nueva</th><th>Nota</th></tr>
       ${s.ajustes.map(a=>`<tr><td><b>${esc(a.accion_txt)}</b></td><td>${esc(a.item)}</td><td class="r">${esc(a.cantidad_actual??'')}</td><td class="r">${esc(a.cantidad_nueva??'')}</td><td>${esc(a.nota)}</td></tr>`).join('')}</table>`:''}
-    <label>Resultado comercial del Job al crear la solicitud</label>${balanceHTML(s.balance, s.monto_usd)}
-    <div id="balvivo" style="margin-top:6px"><button class="btn" style="font-size:12px;padding:5px 10px" onclick="balVivo('${esc(s.job)}', ${s.monto_usd})">↻ Ver resultado actualizado</button></div>
+    <label>Resultado comercial ${(s.jobs||[]).length>1?'de los Jobs':'del Job'} al crear la solicitud</label>${balanceHTML(s.balance, s.monto_usd)}
+    <div id="balvivo" style="margin-top:6px"><button class="btn" style="font-size:12px;padding:5px 10px" onclick="balVivo('${esc((s.jobs&&s.jobs.length?s.jobs:[s.job]).join(','))}', ${s.monto_usd})">↻ Ver resultado actualizado</button></div>
     <label>Firmas</label><table><tr><th>Firmante</th><th>Decisión</th><th>Fecha</th><th>Nota</th><th>Firma electrónica</th></tr>${firm}</table>
     ${s.mi_turno?`<div class="firmabox"><b style="font-size:15px">✍ Tu firma</b><div class="sub">Confirma con tu contraseña. Para rechazar, la nota con la causa es obligatoria.</div>
       <label>Nota (obligatoria si rechazas)</label><textarea id="fnota" rows="2"></textarea>
