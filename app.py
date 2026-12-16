@@ -963,6 +963,8 @@ def require_login():
         return None
     if request.path == "/firmas" or request.path.startswith("/firmas/"):   # rev183: portal de firmas (usuarios propios)
         return None
+    if request.path.startswith("/api/almacen-terminal/"):            # rev206: terminal de almacén (X-Almacen-Key)
+        return None
     if not session.get("user"):
         if request.path.startswith("/api/"):
             return jsonify({"error": "no autenticado"}), 401
@@ -19363,8 +19365,11 @@ def api_create_ingreso():
             cat_code, label_code, quantity_ordered, quantity_delivered,
             unit_cost, job, notes}] }
     """
+    return _ingreso_crear(request.get_json(), session.get("user", ""))
+
+def _ingreso_crear(data, usuario, extra=None):
+    """rev206: núcleo de POST /api/ingreso (también lo usa la Terminal de almacén)."""
     try:
-        data    = request.get_json()
         tipo    = str(data.get("tipo","manual"))
         po_num  = str(data.get("po_number","")).strip().upper()
         recibe  = str(data.get("recibe","")).strip()
@@ -19461,11 +19466,12 @@ def api_create_ingreso():
                 "id":         _folio_libre("WI", {str(r.get("id") or "") for r in ingresos}),   # rev113
                 "tipo":       tipo,
                 "po_number":  po_num,
-                "recibe":     session.get("user",""),   # always the logged user
+                "recibe":     usuario,   # always the logged user
                 "items":      ing_items,
-                "created_by": session.get("user",""),
+                "created_by": usuario,
                 "fecha":      now[:10],
                 "created_at": now,
+                **(extra or {}),
             }
             ingresos.append(rec)
             ingreso_save(ingresos)
@@ -21949,7 +21955,7 @@ def _disponibilidad_mapas(job_filter=""):
         job = str(sal.get("job","")).strip().upper()
         if job_filter and job != job_filter: continue
         for it in sal.get("items", []):
-            if it.get("origen") == "manufactura": continue
+            if it.get("origen") in ("manufactura", "consumible"): continue
             pnum = str(it.get("part_number","")).strip().upper()
             salidas_map[(pnum, job)] = salidas_map.get((pnum, job), 0) + float(it.get("quantity", 0) or 0)
     return ingresos_map, salidas_map
@@ -22420,8 +22426,12 @@ def api_get_salida():
 
 @app.route("/api/salida", methods=["POST"])
 def api_create_salida():
+    return _salida_crear(request.get_json(), session.get("user", ""))
+
+def _salida_crear(data, usuario, extra=None, validar_disp=False):
+    """rev206: núcleo de POST /api/salida (también lo usa la Terminal de almacén). Devuelve la respuesta Flask.
+    validar_disp: compara lo de compra contra lo disponible del Job (ingresos − salidas) dentro del candado."""
     try:
-        data       = request.get_json()
         job        = str(data.get("job","")).strip().upper()
         solicitante= str(data.get("solicitante","")).strip()
         items      = data.get("items", [])
@@ -22461,6 +22471,14 @@ def api_create_salida():
                     s_m.close()
             for it in items:
                 if it.get("origen") == "manufactura": continue
+                if it.get("origen") == "consumible":                       # rev206: consumibles (sin apartado por Job)
+                    qty = float(it.get("quantity", 0) or 0); uc = float(it.get("unit_cost", 0) or 0)
+                    if qty <= 0: continue
+                    sal_items.append({"origen": "consumible", "part_number": str(it.get("part_number", "")).strip().upper(),
+                                      "brand": str(it.get("brand", "")).strip().upper(), "description": str(it.get("description", "")).strip(),
+                                      "cat_code": str(it.get("cat_code", "")).strip().upper(), "label_code": "", "unidad": str(it.get("unidad") or ""),
+                                      "quantity": qty, "unit_cost": uc, "total": round(qty * uc, 2)})
+                    continue
                 qty = float(it.get("quantity",0))
                 uc  = float(it.get("unit_cost",0) or 0)
                 if qty <= 0: continue
@@ -22473,12 +22491,24 @@ def api_create_salida():
                     "quantity":    qty, "unit_cost": uc, "total": round(qty*uc,2),
                 })
             if not sal_items: return jsonify({"error":"Ningún item con cantidad > 0"}), 400
+            if validar_disp:                                                # rev206
+                ing_m, sal_m = _disponibilidad_mapas(job)
+                pedido = {}
+                for it in sal_items:
+                    if it.get("origen") in ("manufactura", "consumible"): continue
+                    pedido[it["part_number"]] = pedido.get(it["part_number"], 0) + it["quantity"]
+                malos = []
+                for pn, q in pedido.items():
+                    disp = ing_m.get((pn, job), 0) - sal_m.get((pn, job), 0)
+                    if q > disp + 1e-9: malos.append(f"{pn}: disponible {max(0, disp):g}, pedido {q:g}")
+                if malos: return jsonify({"error": "Cantidad mayor a lo disponible — " + "; ".join(malos), "sin_disponible": malos}), 409
             rec = {
                 "id": _doc_next_number("WO"),
                 "job": job, "solicitante": solicitante, "items": sal_items,
                 "status": "Pendiente", "fecha": now[:10], "created_at": now,
-                "created_by": session.get("user", ""),                     # rev189: para avisarle por correo
+                "created_by": usuario,                                     # rev189: para avisarle por correo
                 "surtido_at": None, "surtido_by": None,
+                **(extra or {}),
             }
             records = salida_load(); records.append(rec); salida_save(records)
         return jsonify({"ok": True, "record": rec})
@@ -22486,6 +22516,10 @@ def api_create_salida():
 
 @app.route("/api/salida/<sal_id>/surtir", methods=["POST"])
 def api_surtir_salida(sal_id):
+    return _salida_surtir(sal_id, session.get("user", ""))
+
+def _salida_surtir(sal_id, usuario, extra=None):
+    """rev206: núcleo de surtir una salida (también lo usa la Terminal de almacén)."""
     try:
         with lock:
             records = salida_load()
@@ -22512,7 +22546,7 @@ def api_surtir_salida(sal_id):
                     s_m.rollback(); s_m.close(); raise
             apartados = apartado_load()
             for it in rec.get("items",[]):
-                if it.get("origen") == "manufactura": continue
+                if it.get("origen") in ("manufactura", "consumible"): continue
                 pnum=it["part_number"].upper(); job=rec["job"].upper(); qty=float(it.get("quantity",0))
                 apt=next((a for a in apartados if a.get("part_number","").upper()==pnum),None)
                 if apt:
@@ -22523,7 +22557,8 @@ def api_surtir_salida(sal_id):
                     apt["total_quantity"]=max(0,sum(float(j.get("quantity",0)) for j in apt.get("jobs",[])))
                     apt["updated_at"]=now
             apartado_save(apartados)
-            rec["status"]="Surtida"; rec["surtido_at"]=now; rec["surtido_by"]=session.get("user","")
+            rec["status"]="Surtida"; rec["surtido_at"]=now; rec["surtido_by"]=usuario
+            rec.update(extra or {})
             try:
                 salida_save(records)
                 if s_m is not None: s_m.commit()
@@ -27844,7 +27879,7 @@ def _n_money(v, mon=""):
     try: return f"${float(v):,.2f}" + (f" {mon}" if mon else "")
     except (TypeError, ValueError): return str(v or "")
 
-def _n_quien(): return session.get("user", "") if request else ""
+def _n_quien(): return (getattr(g, "terminal_usuario", None) or session.get("user", "")) if request else ""   # rev206
 
 # ── Orden de compra: enlace firmado para el proveedor (sin iniciar sesión) ──
 def _oc_token(po):
@@ -28154,6 +28189,341 @@ _NOTIF_RUTAS = {
     "/api/requisiciones/lote": lambda d: _n_req_lote(d),
     "/api/gpo": lambda d: _n_gpo(d) if request.method == "POST" else None,
 }
+
+# ══════════════════════════════════════════════════════════════════
+#  rev206 — TERMINAL DE ALMACÉN (aplicación local en la PC del almacén)
+#  Server-to-server con la llave X-Almacen-Key (variable ALMACEN_TERMINAL_KEY). Los trabajadores
+#  entran con el mismo PIN del kiosco. Flujo: PIN → Job → materiales disponibles (eléctrico /
+#  mecánico / manufactura / consumibles) → orden de salida → confirmación de entrega → inicio.
+#  También: historial de salidas del Job e ingresos por Orden de Compra (solo personal de almacén).
+# ══════════════════════════════════════════════════════════════════
+ALMACEN_TERMINAL_KEY = (_os.environ.get("ALMACEN_TERMINAL_KEY") or "").strip()
+ALMACEN_TERMINAL_PUESTOS = [x.strip().upper() for x in (_os.environ.get("ALMACEN_TERMINAL_PUESTOS") or "ALMAC").split(",") if x.strip()]
+ALMACEN_TERMINAL_CONSUMIBLES = (_os.environ.get("ALMACEN_TERMINAL_CONSUMIBLES") or "").strip().lower() in ("1", "si", "sí", "true", "yes")
+AT_FAMILIAS = (("electrico", "Eléctrico"), ("mecanico", "Mecánico"), ("manufactura", "Piezas de manufactura"),
+               ("servicios", "Servicios"), ("otros", "Sin clasificar"), ("consumibles", "Consumibles"))
+
+def _at_auth():
+    if not ALMACEN_TERMINAL_KEY:
+        return jsonify({"error": "La Suite no tiene configurada la variable ALMACEN_TERMINAL_KEY"}), 503
+    import hmac as _hm
+    if not _hm.compare_digest((request.headers.get("X-Almacen-Key") or "").strip(), ALMACEN_TERMINAL_KEY):
+        return jsonify({"error": "Llave de la terminal de almacén incorrecta"}), 401
+    if not (_orm and _orm.DB_ENABLED):
+        return jsonify({"error": "La terminal de almacén requiere la base de datos (PostgreSQL)"}), 503
+    return None
+
+def _at_requiere(f):
+    @_fp_functools.wraps(f)
+    def w(*a, **k):
+        r = _at_auth()
+        if r: return r
+        g.terminal_nombre = str(request.headers.get("X-Terminal") or "Terminal de almacén")[:60]
+        return f(*a, **k)
+    return w
+
+def _at_pin_hashes(pin):
+    """Igual que el kiosco: HMAC-SHA256 del PIN. rev207: se prueban los secretos posibles (KIOSCO_PIN_SECRET,
+    la llave de sincronización de la Suite o la del kiosco, y el de omisión), sin depender de que coincidan."""
+    import hmac as _hm, hashlib as _hl
+    limpia = lambda v: str(v or "").strip().strip('"').strip("'").strip()
+    secs = []
+    for sec in (_os.environ.get("KIOSCO_PIN_SECRET"), ATTENDANCE_SYNC_KEY, limpia(ATTENDANCE_SYNC_KEY), _os.environ.get("SYNC_API_KEY"), "persico-kiosco"):
+        if sec and sec not in secs: secs.append(sec)
+    return [_hm.new(sec.encode(), str(pin).encode(), _hl.sha256).hexdigest() for sec in secs]
+
+def _at_pin_por_kiosco(pin):
+    """rev207: si el PIN no coincide localmente, se le pregunta al kiosco (ATTENDANCE_URL) con su propio
+    login por PIN; devuelve el tid del trabajador o None."""
+    if not ATTENDANCE_URL: return None
+    try:
+        r = _requests.post(ATTENDANCE_URL + "/api/workers/login-pin", json={"pin": str(pin)}, timeout=12)
+        if r.status_code == 200:
+            w = (r.json() or {}).get("worker") or {}
+            return str(w.get("id") or w.get("tid") or "") or None
+        print(f"[ALMACEN] kiosco login-pin: {r.status_code}")
+    except Exception as e:
+        print(f"[ALMACEN] kiosco login-pin: {e}")
+    return None
+
+def _at_es_almacen(w):
+    if "*" in ALMACEN_TERMINAL_PUESTOS: return True
+    txt = f"{w.get('puesto', '')} {w.get('area', '')}".upper()
+    return any(p in txt for p in ALMACEN_TERMINAL_PUESTOS)
+
+def _at_trabajador(pin=None, tid=None):
+    s = _orm.get_session()
+    try:
+        q = s.query(_orm.KioscoTrabajador, _orm.Personal).join(_orm.Personal, _orm.Personal.tid == _orm.KioscoTrabajador.tid)
+        q = q.filter(_orm.KioscoTrabajador.pin_hash.in_(_at_pin_hashes(pin))) if pin is not None else q.filter(_orm.Personal.tid == str(tid or ""))
+        row = q.first()
+        if not row and pin is not None:
+            t = _at_pin_por_kiosco(pin)
+            if t:
+                row = (s.query(_orm.KioscoTrabajador, _orm.Personal).join(_orm.Personal, _orm.Personal.tid == _orm.KioscoTrabajador.tid)
+                       .filter(_orm.Personal.tid == t).first())
+        if not row: return None
+        _k, p = row; d = p.data or {}
+        if (d.get("estado") or "Activo") == "Baja": return None
+        w = {"tid": p.tid, "nombre": p.nombre or d.get("nombre", ""), "puesto": d.get("puesto", ""), "area": p.area or d.get("area", "")}
+        w["almacen"] = _at_es_almacen(w)
+        return w
+    finally:
+        s.close()
+
+def _at_quien():
+    """Trabajador de la petición (tid en el cuerpo o en la URL); la terminal lo manda en cada llamada."""
+    b = request.get_json(silent=True) or {}
+    w = _at_trabajador(tid=b.get("tid") or request.args.get("tid"))
+    if w: g.terminal_usuario = w["nombre"]
+    return w
+
+_at_idx_cache = {"t": 0, "v": {}}
+def _at_indice_catalogo():
+    import time as _t
+    if _t.time() - _at_idx_cache["t"] < 120: return _at_idx_cache["v"]
+    nrm = lambda v: re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+    idx = {}
+    for fam in ("electrico", "mecanico", "servicios", "consumibles"):
+        try:
+            for r in cat_load(fam):
+                for k in (nrm(r.get("part_number")), str(r.get("code") or "").upper()):
+                    if k: idx.setdefault(k, fam)
+        except Exception as e: print(f"[ALMACEN] catálogo {fam}: {e}")
+    _at_idx_cache.update(t=_t.time(), v=idx)
+    return idx
+
+def _at_familia(it, idx):
+    cc = str(it.get("cat_code") or "").upper()
+    pref = {"CE": "electrico", "CM": "mecanico", "CS": "servicios", "CN": "consumibles"}
+    if cc[:2] in pref: return pref[cc[:2]]
+    nrm = re.sub(r"[^A-Z0-9]", "", str(it.get("part_number") or "").upper())
+    return idx.get(cc) or idx.get(nrm) or "otros"
+
+def _at_manuf(job=None):
+    s = _orm.get_session()
+    try:
+        q = s.query(_orm.ManufStock)
+        if job: q = q.filter(_orm.ManufStock.job == job)
+        recs = [r.data for r in q.all()]
+    finally:
+        s.close()
+    pend = _mstock_pendientes(job)
+    out = []
+    for d in recs:
+        pn, pm = pend.get((d["job"], d["part_id"]), (0.0, 0.0))
+        dn, dm = max(0.0, float(d.get("qty_normal") or 0) - pn), max(0.0, float(d.get("qty_mirror") or 0) - pm)
+        if dn + dm > 0:
+            out.append({"origen": "manufactura", "familia": "manufactura", "job": d["job"], "part_number": d["part_id"],
+                        "description": " · ".join(x for x in (d.get("tipo"), d.get("material")) if x), "tipo": d.get("tipo", ""),
+                        "material": d.get("material", ""), "acabado": d.get("acabado", ""), "rev_plano": d.get("rev_plano", ""),
+                        "disponible_normal": dn, "disponible_mirror": dm, "disponible": dn + dm})
+    return out
+
+@app.route("/api/almacen-terminal/ping")
+@_at_requiere
+def at_ping():
+    try:                                                                         # rev207: diagnóstico del PIN
+        ss = _orm.get_session()
+        try: pines = ss.query(_orm.KioscoTrabajador).filter(_orm.KioscoTrabajador.pin_hash.isnot(None)).count()
+        finally: ss.close()
+    except Exception: pines = None
+    return jsonify({"ok": True, "suite": "Persico Suite V2", "consumibles": ALMACEN_TERMINAL_CONSUMIBLES,
+                    "pines_kiosco": pines, "kiosco_url": bool(ATTENDANCE_URL),
+                    "familias": [{"id": k, "nombre": n} for k, n in AT_FAMILIAS]})
+
+@app.route("/api/almacen-terminal/login", methods=["POST"])
+@_at_requiere
+def at_login():
+    pin = str((request.get_json(silent=True) or {}).get("pin") or "").strip()
+    if not re.fullmatch(r"\d{4,6}", pin): return jsonify({"error": "El PIN es de 4 a 6 dígitos"}), 400
+    w = _at_trabajador(pin=pin)
+    if not w: return jsonify({"error": "PIN incorrecto, o tu cuenta aún no tiene uno configurado en el kiosco"}), 404
+    return jsonify({"ok": True, "trabajador": w})
+
+@app.route("/api/almacen-terminal/jobs")
+@_at_requiere
+def at_jobs():
+    if not _at_quien(): return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    ing, sal = _disponibilidad_mapas()
+    cuenta = {}
+    for (pn, jb), q in ing.items():
+        if q - sal.get((pn, jb), 0) > 1e-9:
+            cuenta[jb] = cuenta.get(jb, 0) + 1
+    manuf = {}
+    for m in _at_manuf():
+        manuf[m["job"]] = manuf.get(m["job"], 0) + 1
+    meta = {j["job_number"].upper(): j for j in scan_jobs()}
+    out = []
+    for jb in sorted(set(cuenta) | set(manuf) | {k for k, j in meta.items() if str(j.get("status") or "").upper() == "WIP"}):
+        if not jb: continue
+        j = meta.get(jb, {})
+        out.append({"job": jb, "cliente": j.get("customer", ""), "descripcion": j.get("description", ""), "status": j.get("status", ""),
+                    "materiales": cuenta.get(jb, 0), "manufactura": manuf.get(jb, 0)})
+    return jsonify({"jobs": out})
+
+@app.route("/api/almacen-terminal/materiales")
+@_at_requiere
+def at_materiales():
+    if not _at_quien(): return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    job = str(request.args.get("job") or "").strip().upper()
+    if not job: return jsonify({"error": "Indica el Job"}), 400
+    ing, sal = _disponibilidad_mapas(job)
+    meta = {}
+    for apt in apartado_load():
+        pn = str(apt.get("part_number", "")).strip().upper()
+        m = {"brand": apt.get("brand", ""), "description": apt.get("description", ""), "cat_code": apt.get("cat_code", ""), "label_code": apt.get("label_code", "")}
+        for j in apt.get("jobs", []):
+            if str(j.get("job", "")).upper() == job and j.get("unit_cost"): m["unit_cost"] = j.get("unit_cost")
+        meta[pn] = m
+    # Ingresos sin apartado consolidado (o datos más completos): descripción del último ingreso del Job
+    for r in ingreso_load():
+        for it in r.get("items") or []:
+            pn = str(it.get("part_number", "")).strip().upper()
+            if str(it.get("job", "")).strip().upper() != job: continue
+            m = meta.setdefault(pn, {})
+            for k in ("brand", "description", "cat_code", "label_code"):
+                if not m.get(k) and it.get(k): m[k] = it.get(k)
+            m.setdefault("unit_cost", it.get("unit_cost") or 0)
+    pend = {}
+    for r in salida_load():
+        if r.get("status") != "Pendiente" or str(r.get("job", "")).upper() != job: continue
+        for it in r.get("items") or []:
+            if it.get("origen") in ("manufactura", "consumible"): continue
+            pn = str(it.get("part_number", "")).upper(); pend[pn] = pend.get(pn, 0) + float(it.get("quantity") or 0)
+    idx = _at_indice_catalogo(); items = []
+    for (pn, jb), q in ing.items():
+        disp = q - sal.get((pn, jb), 0)
+        if disp <= 1e-9: continue
+        m = meta.get(pn, {})
+        it = {"origen": "compra", "part_number": pn, "brand": m.get("brand", ""), "description": m.get("description", ""),
+              "cat_code": m.get("cat_code", ""), "label_code": m.get("label_code", ""), "unit_cost": float(m.get("unit_cost") or 0),
+              "disponible": round(disp, 4), "ingresado": q, "en_salidas_pendientes": pend.get(pn, 0)}
+        it["familia"] = _at_familia(it, idx)
+        items.append(it)
+    items.sort(key=lambda x: (x["familia"], x["brand"], x["part_number"]))
+    cons = []
+    if ALMACEN_TERMINAL_CONSUMIBLES:
+        try:
+            cons = [{"origen": "consumible", "familia": "consumibles", "part_number": r.get("part_number") or r.get("code"), "codigo": r.get("code"),
+                     "brand": r.get("brand", ""), "description": r.get("description", ""), "cat_code": r.get("code", ""),
+                     "unidad": r.get("unidad") or r.get("unit") or "", "unit_cost": float(r.get("last_price") or 0), "disponible": None}
+                    for r in cat_load("consumibles") if r.get("activo", True) is not False]
+        except Exception as e: print(f"[ALMACEN] consumibles: {e}")
+    j = next((x for x in scan_jobs() if x["job_number"].upper() == job), {})
+    return jsonify({"job": job, "cliente": j.get("customer", ""), "descripcion": j.get("description", ""),
+                    "items": items, "manufactura": _at_manuf(job), "consumibles": cons, "consumibles_habilitado": ALMACEN_TERMINAL_CONSUMIBLES})
+
+@app.route("/api/almacen-terminal/salida", methods=["POST"])
+@_at_requiere
+def at_salida():
+    w = _at_quien()
+    if not w: return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    b = request.get_json(silent=True) or {}
+    job = str(b.get("job") or "").strip().upper()
+    items = []
+    for it in b.get("items") or []:
+        o = it.get("origen") or "compra"
+        if o == "consumible" and not ALMACEN_TERMINAL_CONSUMIBLES: return jsonify({"error": "Las salidas de consumibles no están habilitadas"}), 400
+        if o == "manufactura":
+            items.append({"origen": "manufactura", "part_number": it.get("part_number"), "qty_normal": float(it.get("qty_normal") or 0), "qty_mirror": float(it.get("qty_mirror") or 0)})
+        else:
+            items.append({k: it.get(k) for k in ("origen", "part_number", "brand", "description", "cat_code", "label_code", "unit_cost", "unidad")} | {"quantity": float(it.get("quantity") or 0)})
+            if o == "compra": items[-1].pop("origen", None)
+    extra = {"origen_registro": "Terminal de almacén", "terminal": g.terminal_nombre, "solicitante_tid": w["tid"],
+             "notas": str(b.get("notas") or "").strip()[:500]}
+    return _salida_crear({"job": job, "solicitante": w["nombre"], "items": items}, f"terminal:{w['tid']}", extra=extra, validar_disp=True)
+
+@app.route("/api/almacen-terminal/salida/<sal_id>/confirmar", methods=["POST"])
+@_at_requiere
+def at_salida_confirmar(sal_id):
+    """Confirmación de entrega: PIN del personal de almacén → la salida queda Surtida."""
+    b = request.get_json(silent=True) or {}
+    pin = str(b.get("pin") or "").strip()
+    w = _at_trabajador(pin=pin) if re.fullmatch(r"\d{4,6}", pin) else None
+    if not w: return jsonify({"error": "PIN incorrecto"}), 404
+    if not w["almacen"]: return jsonify({"error": f"{w['nombre']} no es personal de almacén: no puede confirmar entregas"}), 403
+    g.terminal_usuario = w["nombre"]
+    return _salida_surtir(sal_id, w["nombre"], extra={"surtido_tid": w["tid"], "surtido_en": g.terminal_nombre})
+
+@app.route("/api/almacen-terminal/salidas")
+@_at_requiere
+def at_salidas():
+    if not _at_quien(): return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    job = str(request.args.get("job") or "").strip().upper()
+    sid = str(request.args.get("id") or "").strip().upper()
+    recs = [r for r in salida_load() if (sid and str(r.get("id", "")).upper() == sid) or (not sid and str(r.get("job", "")).upper() == job)]
+    recs.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return jsonify({"records": recs[:300], "total": len(recs)})
+
+def _at_buscar_oc(q):
+    sinEsp = lambda v: re.sub(r"\s+", "", str(v or "")).upper()
+    dig = lambda v: re.sub(r"\D", "", str(v or "")).lstrip("0")
+    recs = [r for r in gpo_load() if r.get("status") != "Cancelada"]
+    qs = sinEsp(re.sub(r"^PO-(?=.)", "", q, flags=re.I))
+    c = [r for r in recs if sinEsp(r.get("po_number")) == sinEsp(q)]
+    if not c: c = [r for r in recs if r.get("po_sae") and sinEsp(r.get("po_sae")) in (sinEsp(q), qs)]
+    if not c and dig(q): c = [r for r in recs if dig(r.get("po_number")) == dig(q) or (r.get("po_sae") and dig(r.get("po_sae")) == dig(q))]
+    return c
+
+@app.route("/api/almacen-terminal/oc")
+@_at_requiere
+def at_oc():
+    w = _at_quien()
+    if not w: return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    if not w["almacen"]: return jsonify({"error": "Solo el personal de almacén puede registrar ingresos"}), 403
+    q = str(request.args.get("q") or "").strip().upper()
+    if len(q) < 2: return jsonify({"error": "Escribe o escanea el No. de OC (o de SAE)"}), 400
+    c = _at_buscar_oc(q)
+    out = []
+    for r in c[:10]:
+        its = []
+        for i, it in enumerate(r.get("items") or []):
+            qo = float(it.get("quantity") or 0); qd = float(it.get("quantity_delivered") or 0)
+            its.append({"idx": i, "line": it.get("line") or i + 1, "part_number": it.get("part_number", ""), "brand": it.get("brand", ""),
+                        "description": it.get("description", ""), "cat_code": it.get("cat_code", ""), "job": it.get("job", ""),
+                        "variante": it.get("variante") or "", "cantidad": qo, "recibido": qd, "pendiente": max(0.0, qo - qd)})
+        out.append({"po_number": r.get("po_number"), "po_sae": r.get("po_sae") or "", "proveedor": (r.get("supplier") or {}).get("nombre") or r.get("supplier_name", ""),
+                    "status": r.get("status") or "Emitida", "fecha_entrega_estimada": r.get("fecha_entrega_estimada") or "", "items": its})
+    return jsonify({"ordenes": out})
+
+@app.route("/api/almacen-terminal/ingreso", methods=["POST"])
+@_at_requiere
+def at_ingreso():
+    w = _at_quien()
+    if not w: return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    if not w["almacen"]: return jsonify({"error": "Solo el personal de almacén puede registrar ingresos"}), 403
+    b = request.get_json(silent=True) or {}
+    po = str(b.get("po_number") or "").strip().upper()
+    r = next((x for x in gpo_load() if str(x.get("po_number", "")).upper() == po and x.get("status") != "Cancelada"), None)
+    if not r: return jsonify({"error": f"No se encontró la OC {po}"}), 404
+    gi = r.get("items") or []
+    items = []
+    for x in b.get("items") or []:
+        i = int(x.get("idx", -1)); q = float(x.get("cantidad") or 0)
+        if q <= 0: continue
+        if not (0 <= i < len(gi)): return jsonify({"error": "Renglón de OC inválido"}), 400
+        it = gi[i]
+        items.append({"part_number": it.get("part_number", ""), "brand": it.get("brand", ""), "description": it.get("description", ""),
+                      "cat_code": it.get("cat_code", ""), "label_code": it.get("label_code", ""), "quantity_ordered": float(it.get("quantity") or 1),
+                      "quantity_delivered": q, "unit_cost": float(it.get("unit_price") or 0), "job": it.get("job", ""),
+                      "notes": str(x.get("nota") or "")[:200], "variante": it.get("variante") or ""})
+    if not items: return jsonify({"error": "Indica al menos una cantidad recibida"}), 400
+    return _ingreso_crear({"tipo": "gpo", "po_number": po, "items": items}, w["nombre"],
+                          extra={"origen_registro": "Terminal de almacén", "terminal": g.terminal_nombre, "recibe_tid": w["tid"],
+                                 "notas": str(b.get("notas") or "").strip()[:500]})
+
+@app.route("/api/almacen-terminal/ingresos")
+@_at_requiere
+def at_ingresos():
+    if not _at_quien(): return jsonify({"error": "Sesión de trabajador no válida"}), 401
+    po = str(request.args.get("po") or "").strip().upper(); iid = str(request.args.get("id") or "").strip().upper()
+    recs = [r for r in ingreso_load() if (iid and str(r.get("id", "")).upper() == iid) or (not iid and po and str(r.get("po_number", "")).upper() == po)]
+    recs.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return jsonify({"records": recs[:100]})
+
+_NOTIF_RUTAS["/api/almacen-terminal/salida"] = lambda d: _n_salida(d) if d.get("ok") else None
+_NOTIF_RUTAS["/api/almacen-terminal/salida/<sal_id>/confirmar"] = lambda d: _n_surtida(d) if d.get("ok") else None
 
 if __name__ == "__main__":
     print("=" * 60)
