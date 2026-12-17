@@ -13295,6 +13295,7 @@ async function salidaOpenModal() {
   sel.innerHTML = '<option value="">— Seleccionar Job —</option>'
     + '<option value="SHOPFLOOR">Shopfloor</option>'
     + (jobs||[]).map(j=>`<option value="${esc(j.job_number)}">${esc(j.job_number)} — ${esc(j.customer||'')}</option>`).join('');
+  try{ await ccLista(); sel.insertAdjacentHTML('beforeend', ccOpcionesHTML()); }catch(e){}     // rev209: centros de costo activos
   salidaTab('compra');
   document.getElementById('mo-salida').classList.add('on');
 }

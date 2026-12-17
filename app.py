@@ -28418,10 +28418,18 @@ def at_jobs():
     for m in _at_manuf():
         manuf[m["job"]] = manuf.get(m["job"], 0) + 1
     meta = {j["job_number"].upper(): j for j in scan_jobs()}
+    try: ccs = {c["cid"].upper(): c for c in cc_load() if c.get("cid")}                  # rev209: centros de costo
+    except Exception: ccs = {}
     out = []
-    for jb in sorted(set(cuenta) | set(manuf) | {k for k, j in meta.items() if str(j.get("status") or "").upper() == "WIP"}):
+    for jb in sorted(set(cuenta) | set(manuf) | {k for k, j in meta.items() if str(j.get("status") or "").upper() == "WIP"}
+                     | {k for k, c in ccs.items() if c.get("activo", True)}):
         if not jb: continue
         j = meta.get(jb, {})
+        if not j and jb in ccs:
+            c = ccs[jb]
+            out.append({"job": jb, "cliente": "Centro de costo", "descripcion": c.get("nombre", ""), "status": "" if c.get("activo", True) else "Inactivo",
+                        "tipo": "cc", "materiales": cuenta.get(jb, 0), "manufactura": manuf.get(jb, 0)})
+            continue
         out.append({"job": jb, "cliente": j.get("customer", ""), "descripcion": j.get("description", ""), "status": j.get("status", ""),
                     "materiales": cuenta.get(jb, 0), "manufactura": manuf.get(jb, 0)})
     return jsonify({"jobs": out})
@@ -28474,7 +28482,10 @@ def at_materiales():
                      "unidad": r.get("unidad") or r.get("unit") or "", "unit_cost": float(r.get("last_price") or 0), "disponible": None}
                     for r in cat_load("consumibles") if r.get("activo", True) is not False]
         except Exception as e: print(f"[ALMACEN] consumibles: {e}")
-    j = next((x for x in scan_jobs() if x["job_number"].upper() == job), {})
+    j = next((x for x in scan_jobs() if x["job_number"].upper() == job), None)
+    if j is None:                                                                # rev209: centro de costo
+        c = next((x for x in cc_load() if str(x.get("cid", "")).upper() == job), None)
+        j = {"customer": "Centro de costo", "description": c.get("nombre", "")} if c else {}
     return jsonify({"job": job, "cliente": j.get("customer", ""), "descripcion": j.get("description", ""),
                     "items": items, "manufactura": _at_manuf(job), "consumibles": cons, "consumibles_habilitado": ALMACEN_TERMINAL_CONSUMIBLES})
 
