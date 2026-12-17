@@ -13384,9 +13384,73 @@ def _db_to_rows(name, year=None):
         return headers, [[str(r.get(h,"")) for h in headers] for r in data]
     return [], []
 
+# rev208: Stock y Consignación se descargan en Excel con el mismo formato que lee «Importar Excel»,
+# para poder editar el archivo y volver a importarlo.
+INV_PLANTILLA_COLS = (("FABRICANTE", "manufacturer", 18), ("NUMERO DE PARTE", "part_number", 24), ("DESCRIPCION", "description", 44),
+                      ("ULTIMO COSTO", "last_cost", 14), ("MONEDA", None, 9), ("EXISTENCIA", "quantity", 12), ("UNIDAD", "unit", 11),
+                      ("SECCION", "section", 12), ("CAJA", "box", 10), ("ETIQUETA", "label_code", 16), ("RECUPERACION", "recovery_job", 15))
+
+def _inv_plantilla_xlsx(records, nombre, con_moneda=True):
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    cols = [c for c in INV_PLANTILLA_COLS if con_moneda or c[0] != "MONEDA"]
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = nombre[:31]
+    ws.append([c[0] for c in cols])
+    req = {"FABRICANTE", "NUMERO DE PARTE", "EXISTENCIA"}
+    for i, (h, _k, w) in enumerate(cols, 1):
+        c = ws.cell(row=1, column=i)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="C8102E" if h in req else "1F3864")
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        ws.column_dimensions[get_column_letter(i)].width = w
+    def num(v, entero=False):
+        try: x = float(str(v).replace("$", "").replace(",", "")) if v not in (None, "") else 0
+        except (TypeError, ValueError): return 0
+        return int(x) if entero and x == int(x) else x
+    for r in sorted(records, key=lambda x: (str(x.get("manufacturer") or ""), str(x.get("part_number") or ""))):
+        if not str(r.get("part_number") or "").strip(): continue
+        fila = []
+        for h, k, _w in cols:
+            if h == "MONEDA": fila.append("USD")                       # los costos de la Suite se guardan en USD
+            elif h == "ULTIMO COSTO": fila.append(num(r.get(k)))
+            elif h == "EXISTENCIA": fila.append(num(r.get(k), True))
+            else: fila.append(str(r.get(k) or ""))
+        ws.append(fila)
+    for row in ws.iter_rows(min_row=2, min_col=[c[0] for c in cols].index("ULTIMO COSTO") + 1, max_col=[c[0] for c in cols].index("ULTIMO COSTO") + 1):
+        for c in row: c.number_format = "#,##0.0000"
+    ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
+    info = wb.create_sheet("Instrucciones")
+    for linea in (["Cómo volver a importar este archivo"], [],
+                  ["1. Edita la hoja «%s» (debe quedar como la primera hoja, con los encabezados en la fila 1)." % nombre[:31]],
+                  ["2. En la Suite: %s ▸ Importar Excel ▸ elige este archivo." % ("Stock" if con_moneda else "Consignación")],
+                  ["3. «Acumular» actualiza por FABRICANTE + NUMERO DE PARTE (existencia y costo) y agrega los nuevos;"],
+                  ["   «Reemplazar» deja el inventario exactamente como el archivo."],
+                  [], ["Columnas obligatorias (rojo): FABRICANTE, NUMERO DE PARTE, EXISTENCIA."],
+                  ["ULTIMO COSTO es unitario" + (" en la MONEDA del renglón (USD o MXN; MXN se convierte con el tipo de cambio)." if con_moneda else " en USD.")],
+                  ["UNIDAD, SECCION, CAJA y ETIQUETA vacías no borran lo que ya tiene la Suite."],
+                  [], [f"Descargado: {datetime.datetime.now():%Y-%m-%d %H:%M}"]):
+        info.append(linea)
+    info.column_dimensions["A"].width = 110; info["A1"].font = Font(bold=True, size=13)
+    wb.active = 0
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    return buf.getvalue()
+
 @app.route("/api/backup/<name>", methods=["GET"])
 def api_backup(name):
     fmt  = request.args.get("fmt","xlsx")
+    if fmt == "xlsx" and name in ("stock", "consignacion") and request.args.get("crudo") != "1":   # rev208
+        try:
+            if name == "stock": recs, con_mon = stock_load(), True
+            else:
+                if not _consig: return jsonify({"error": "Módulo de consignación no disponible"}), 500
+                recs, con_mon = _consig.load("items"), False
+            if request.args.get("vacia") == "1": recs = []
+            datos = _inv_plantilla_xlsx(recs, "Stock" if name == "stock" else "Consignacion", con_moneda=con_mon)
+            fname = f"{name}_{'plantilla' if request.args.get('vacia') == '1' else datetime.date.today().strftime('%Y%m%d')}.xlsx"
+            return Response(datos, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f"attachment;filename={fname}"})
+        except Exception as e:
+            return jsonify({"error": str(e)}), 500
     year = request.args.get("year", str(CURRENT_YEAR))
     try: year = int(year)
     except: year = CURRENT_YEAR
